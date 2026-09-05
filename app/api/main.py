@@ -37,6 +37,8 @@ TRIGGERABLE = {
     "find_contacts": jobs.job_find_contacts,
     "draft_outreach": jobs.job_draft_outreach,
     "send_outreach": jobs.job_send_outreach,
+    "submit": jobs.job_submit,
+    "submit_report": jobs.job_submit_report,
     "report": jobs.job_report,
 }
 

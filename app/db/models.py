@@ -293,3 +293,92 @@ class Suppression(Base):
     value: Mapped[str] = mapped_column(String(255), unique=True, index=True)  # email or domain
     reason: Mapped[str] = mapped_column(String(128), default="manual")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# =========================================================================
+# Module: submission engine (the sites YOU own, and attempts to list them)
+# =========================================================================
+
+
+class TargetSite(Base):
+    """One of your own sites: the data every submission form asks for.
+
+    You fill this in once. The submitter maps these fields onto whatever the
+    remote form happens to call them.
+    """
+
+    __tablename__ = "target_sites"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    url: Mapped[str] = mapped_column(String(2048), unique=True)
+    domain: Mapped[str] = mapped_column(String(255), index=True)
+
+    title: Mapped[str] = mapped_column(String(255))
+    description_short: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    description_long: Mapped[str | None] = mapped_column(Text, nullable=True)
+    keywords: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    category: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    owner_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    company: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    country: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    password: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    daily_limit: Mapped[int] = mapped_column(Integer, default=30)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# --- submission outcomes -------------------------------------------------
+SUB_PENDING = "pending"            # queued, not attempted
+SUB_SUBMITTED = "submitted"        # form accepted, awaiting moderation/verification
+SUB_LIVE = "live"                  # link confirmed on the target site
+SUB_FAILED = "failed"              # form rejected it, or the attempt errored
+SUB_SKIPPED_CAPTCHA = "skipped_captcha"
+SUB_SKIPPED_EMAIL = "skipped_email"
+SUB_SKIPPED_LOGIN = "skipped_login"
+SUB_SKIPPED_PAID = "skipped_paid"
+SUB_NO_FORM = "no_form"            # nothing submittable found on the page
+
+
+class Submission(Base):
+    """One attempt to place a link on one opportunity, with the full trace.
+
+    Every attempt is recorded even when it is skipped, because the skip reason
+    is the most useful output this module produces: it tells you exactly which
+    part of the database is reachable without captcha solving or a mailbox.
+    """
+
+    __tablename__ = "submissions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    opportunity_id: Mapped[int] = mapped_column(Integer, index=True)
+    target_site_id: Mapped[int] = mapped_column(Integer, index=True)
+
+    submit_url: Mapped[str] = mapped_column(String(2048))
+    method: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    engine: Mapped[str] = mapped_column(String(16), default="http")  # http | browser
+
+    status: Mapped[str] = mapped_column(String(24), default=SUB_PENDING, index=True)
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    result_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    fields_sent: Mapped[dict] = mapped_column(JSON, default=dict)
+    blockers: Mapped[list] = mapped_column(JSON, default=list)   # captcha, email, login...
+
+    backlink_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("opportunity_id", "target_site_id", name="uq_submission_pair"),
+        Index("ix_submissions_status_site", "status", "target_site_id"),
+    )

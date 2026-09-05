@@ -502,5 +502,204 @@ def cmd_out_templates() -> None:
     console.print("\n".join(f"  {n}" for n in template_names()))
 
 
+# =========================================================================
+# Your sites, and automatic submission
+# =========================================================================
+
+site_app = typer.Typer(help="The sites you want backlinks for")
+app.add_typer(site_app, name="site")
+
+
+@site_app.command("add")
+def cmd_site_add(
+    url: str = typer.Argument(..., help="your website URL"),
+    title: str = typer.Option(..., "--title", help="site name as it should be listed"),
+    description: str = typer.Option(None, "--description", help="listing description"),
+    keywords: str = typer.Option(None, "--keywords", help="comma separated"),
+    category: str = typer.Option(None, "--category"),
+    email: str = typer.Option(None, "--email", help="contact address for listings"),
+    owner: str = typer.Option(None, "--owner", help="your name"),
+    company: str = typer.Option(None, "--company"),
+    city: str = typer.Option(None, "--city"),
+    country: str = typer.Option(None, "--country"),
+    daily_limit: int = typer.Option(30, "--daily-limit"),
+) -> None:
+    """Register one of your sites. This is the only input the engine needs."""
+    from app.db.models import TargetSite
+    from app.processors.url_cleaner import canonical_url, host_of, root_domain
+
+    clean = canonical_url(url)
+    if not clean:
+        console.print(f"[red]not a usable URL: {url}[/red]")
+        raise typer.Exit(1)
+
+    with session_scope() as s:
+        existing = s.execute(select(TargetSite).where(TargetSite.url == clean)).scalar_one_or_none()
+        site = existing or TargetSite(url=clean, domain=root_domain(host_of(clean)), title=title)
+        site.title = title
+        site.description_short = (description or site.description_short or "")[:255] or None
+        site.description_long = description or site.description_long
+        site.keywords = keywords or site.keywords
+        site.category = category or site.category
+        site.email = email or site.email
+        site.owner_name = owner or site.owner_name
+        site.company = company or site.company
+        site.city = city or site.city
+        site.country = country or site.country
+        site.daily_limit = daily_limit
+        s.add(site)
+        s.flush()
+        sid = site.id
+
+    console.print(f"[green]{'updated' if existing else 'added'} site #{sid}[/green] {clean}")
+    missing = [f for f, v in (("description", description), ("email", email), ("category", category)) if not v]
+    if missing:
+        console.print(f"[yellow]missing: {', '.join(missing)} - forms requiring them will fail[/yellow]")
+
+
+@site_app.command("import")
+def cmd_site_import(path: str = typer.Argument(..., help="YAML file, see config/my_sites.example.yaml")) -> None:
+    """Bulk-register your sites from a YAML file."""
+    import yaml
+
+    from app.db.models import TargetSite
+    from app.processors.url_cleaner import canonical_url, host_of, root_domain
+
+    data = yaml.safe_load(open(path, encoding="utf-8")) or {}
+    entries = data.get("sites", [])
+    added = 0
+    with session_scope() as s:
+        for e in entries:
+            clean = canonical_url(e.get("url", ""))
+            if not clean or not e.get("title"):
+                console.print(f"[yellow]skipped (needs url + title): {e}[/yellow]")
+                continue
+            existing = s.execute(
+                select(TargetSite).where(TargetSite.url == clean)
+            ).scalar_one_or_none()
+            site = existing or TargetSite(url=clean, domain=root_domain(host_of(clean)), title=e["title"])
+            for f in (
+                "title", "description_short", "description_long", "keywords", "category",
+                "owner_name", "email", "company", "phone", "city", "country",
+                "username", "password", "daily_limit",
+            ):
+                if e.get(f) is not None:
+                    setattr(site, f, e[f])
+            s.add(site)
+            added += 1
+    console.print(f"[green]{added} site(s) registered[/green]")
+
+
+@site_app.command("list")
+def cmd_site_list() -> None:
+    """Show your registered sites."""
+    from app.db.models import TargetSite
+
+    with session_scope() as s:
+        rows = list(s.execute(select(TargetSite)).scalars())
+    t = Table(title="Your sites")
+    for col in ("id", "url", "title", "category", "email", "daily", "on"):
+        t.add_column(col)
+    for r in rows:
+        t.add_row(
+            str(r.id), r.url[:44], (r.title or "")[:24], (r.category or "-")[:16],
+            (r.email or "-")[:24], str(r.daily_limit), "yes" if r.enabled else "no",
+        )
+    console.print(t)
+
+
+submit_app = typer.Typer(help="Automatic submission of your sites")
+app.add_typer(submit_app, name="submit")
+
+
+@submit_app.command("run")
+def cmd_submit_run(
+    limit: int = typer.Option(None, help="max submissions this run"),
+    live: bool = typer.Option(False, "--live", help="actually POST (default is dry run)"),
+    site_id: int = typer.Option(None, "--site-id", help="only this target site"),
+) -> None:
+    """Work the submission queue. Dry run unless you pass --live."""
+    from app.submitter.runner import run
+
+    if live:
+        console.print("[yellow]LIVE MODE - forms will actually be submitted[/yellow]")
+    with session_scope() as s:
+        summary = run(s, limit=limit, dry_run=not live, site_id=site_id)
+    console.print(summary)
+
+
+@submit_app.command("probe")
+def cmd_submit_probe(
+    limit: int = typer.Option(25, help="opportunities to inspect"),
+) -> None:
+    """Answer the real question: how many of these sites can we actually use?
+
+    Fetches submission pages and reports what blocks each one. Submits nothing.
+    """
+    from app.db.models import STATUS_LIVE, STATUS_REDIRECT, Opportunity
+    from app.submitter import engine as sub_engine
+    from app.submitter.form_detect import analyse
+
+    with session_scope() as s:
+        rows = list(
+            s.execute(
+                select(Opportunity)
+                .where(
+                    Opportunity.status.in_([STATUS_LIVE, STATUS_REDIRECT]),
+                    Opportunity.kind.in_(["directory", "profile", "web2", "bookmark", "forum"]),
+                )
+                .order_by(Opportunity.score.desc())
+                .limit(limit)
+            ).scalars()
+        )
+
+    tally: dict[str, int] = {}
+    t = Table(title="Submission reachability probe")
+    for col in ("url", "kind", "verdict"):
+        t.add_column(col)
+
+    with sub_engine.make_client() as client:
+        for o in rows:
+            target = o.submission_url or o.final_url or o.url
+            try:
+                r = client.get(target)
+                a = analyse(r.text, str(r.url))
+                if a.blockers:
+                    verdict = f"blocked: {', '.join(a.blockers)}"
+                elif a.form is None:
+                    verdict = "no plain HTML form"
+                else:
+                    verdict = f"USABLE ({len(a.form.fields)} fields)"
+            except Exception as exc:
+                verdict = f"unreachable: {type(exc).__name__}"
+            key = verdict.split(" (")[0].split(":")[0]
+            tally[key] = tally.get(key, 0) + 1
+            colour = "green" if verdict.startswith("USABLE") else "yellow"
+            t.add_row(target[:56], o.kind, f"[{colour}]{verdict}[/{colour}]")
+
+    console.print(t)
+    console.print("\n[bold]Summary[/bold]")
+    for k, v in sorted(tally.items(), key=lambda x: -x[1]):
+        console.print(f"  {v:>3}  {k}")
+
+
+@submit_app.command("status")
+def cmd_submit_status() -> None:
+    """What happened to every submission attempt."""
+    from app.submitter.runner import reachability_report
+
+    with session_scope() as s:
+        rep = reachability_report(s)
+
+    t = Table(title="Submissions", show_header=False)
+    t.add_row("total attempts", str(rep["total_attempts"]))
+    t.add_row("accepted", f"{rep['reachable']} ({rep['reachable_pct']}%)")
+    for status, count in sorted(rep["by_status"].items(), key=lambda x: -x[1]):
+        t.add_row(f"  {status}", str(count))
+    console.print(t)
+    if not rep["total_attempts"]:
+        console.print("[yellow]nothing attempted yet - run `blf submit probe` first[/yellow]")
+
+
 if __name__ == "__main__":
     app()

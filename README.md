@@ -148,6 +148,8 @@ a restart or a slow batch can never pile work up.
 | `find_contacts` | 3 h | look up an email for new prospects |
 | `draft_outreach` | 6 h | write first mails and due follow-ups |
 | `send_outreach` | 2 h | send approved drafts (no-op while outreach is disabled) |
+| `submit` | 6 h | work the submission queue (dry run by default) |
+| `submit_report` | daily 10:00 | Telegram: how much of the database is reachable |
 | `report` | daily 09:00 | Telegram digest |
 
 Every cadence is an env var (`JOB_*` in `.env`) — no code change needed.
@@ -294,6 +296,69 @@ Runs every 12 hours, exports to `tracked_backlinks.csv`.
 
 ---
 
+## Auto-submission: you give URLs, it does the listing
+
+You register your site once. The engine then works through verified
+opportunities, parses each submission form, maps your data onto whatever the
+form calls its fields, and posts it.
+
+```bash
+blf site add https://mysite.com --title "My Site"     --description "What the site does, in one sentence."     --keywords "seo, tools" --category Business --email listings@mysite.com
+
+blf submit probe          # how many of these sites can we actually use?
+blf submit run            # dry run: fills every form, posts nothing
+blf submit run --live     # actually submit
+blf submit status         # what happened to every attempt
+```
+
+**It is a dry run until you say otherwise.** `SUBMITTER_DRY_RUN=true` is the
+default: forms are fetched, parsed and filled, and the exact payload is stored,
+but nothing is POSTed. Read a few payloads first, then switch it off.
+
+### Run `blf submit probe` before expecting results
+
+This is the honest number. A real probe of 17 verified opportunities:
+
+```
+  7  blocked      (captcha, or email verification)
+  7  no plain HTML form  (JavaScript-only signup flows)
+  3  USABLE
+```
+
+That ratio is the reality of unattended submission in 2026, not a limitation of
+this code. Every attempt is recorded with its reason, so you always know whether
+something failed on a bug or on policy:
+
+| status | meaning |
+|---|---|
+| `submitted` | form accepted; usually queued for human moderation |
+| `live` | the link was later confirmed on the page by the tracker |
+| `skipped_captcha` | reCAPTCHA/hCaptcha/Turnstile - needs a paid solver |
+| `skipped_email` | needs a mailbox to click an activation link |
+| `skipped_login` / `skipped_paid` | account required first, or it costs money |
+| `no_form` | JavaScript-rendered signup, no plain form to post |
+| `failed` | posted and rejected, or a required field could not be filled |
+
+To attempt blocked categories anyway, set `SUBMITTER_ALLOW_BLOCKERS=captcha`
+(only useful once a solver is wired in).
+
+### What it does and does not do
+
+- Fills hidden CSRF tokens, ticks terms checkboxes, honours `maxlength`, picks a
+  real dropdown option instead of "-- Select --", and never invents a value for
+  a captcha field
+- Refuses to treat a login box or a search box as a submission form
+- Never submits the same site twice - a directory that receives the same listing
+  repeatedly deletes all of them
+- Respects a per-site daily limit (`--daily-limit`, default 30)
+- **Every accepted submission is registered with the backlink tracker
+  immediately**, so nothing is believed until the link is actually seen on the
+  page. A `submitted` status is a claim; a `live` status is evidence.
+- Plain HTTP only, no browser. JS-only forms are recorded as `no_form` rather
+  than pretended away - which is also what keeps this runnable on a small VPS.
+
+---
+
 ## Outreach: for links that need a human, not a form
 
 Directory submissions scale; guest posts and resource-page links do not — they
@@ -362,7 +427,9 @@ it has been run against live sites. One piece cannot be verified from a laptop:
 | Backlink tracking | **run live**: a real link detected as live/dofollow with its anchor; a fabricated one reported missing |
 | Contact discovery | **run live**: found a real editorial address, obfuscated formats decoded |
 | Outreach drafting, approval and send gates | tested end to end in dry-run |
+| Submission form detection and filling | **run live**: 17 real pages probed, a real directory form parsed and filled correctly |
 | Footprint discovery through a **real** search engine | **tested against a stubbed SERP only** |
+| Live `--live` submissions to real directories | **not run** - dry run only, that switch is yours to flip |
 
 That last row is honest: SearXNG needs Docker, and every public instance
 refuses programmatic JSON (HTML, 429 or a bot challenge), so the live-SERP path
@@ -431,6 +498,7 @@ app/
   metrics/      openpagerank.py  dataforseo.py  enrich.py   # domain authority
   trackers/     backlink_tracker.py    # are my placed links still live?
   outreach/     contact_finder.py  templates.py  mailer.py  campaign.py
+  submitter/    form_detect.py  field_map.py  engine.py  runner.py
   exporters/    csv_exporter.py
   notify/       telegram.py
   db/           models.py  session.py  repo.py  migrate.py  # writes go through repo.py

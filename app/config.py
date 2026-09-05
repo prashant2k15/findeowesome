@@ -39,8 +39,20 @@ class Settings(BaseSettings):
     tracker_batch_size: int = 200
     tracker_recheck_days: int = 7
 
-    outreach_enabled: bool = False
-    outreach_require_approval: bool = True
+    # submission engine
+    # Dry run by default: the queue is worked and every form is parsed and
+    # filled, but nothing is ever POSTed until you turn this off deliberately.
+    job_submit_hours: int = 6
+    submitter_dry_run: bool = True
+    submitter_batch_size: int = 25
+    submitter_user_agent: str = ""
+    # blockers to attempt anyway, comma separated: captcha,email_verification,
+    # login_required,paid. Empty = skip every blocked site (the safe default).
+    submitter_allow_blockers: str = ""
+
+    # outreach
+    outreach_enabled: bool = False           # master switch for actually sending
+    outreach_require_approval: bool = True   # drafts wait for approval by default
     outreach_daily_limit: int = 25
     outreach_follow_up_days: int = 5
     outreach_max_follow_ups: int = 2

@@ -38,6 +38,7 @@ from app.outreach.campaign import (
     schedule_follow_ups,
     send_queue,
 )
+from app.submitter.runner import reachability_report, run as run_submissions
 from app.trackers.backlink_tracker import verify_batch
 from app.notify import telegram
 from app.processors.url_cleaner import is_spam_url, normalize_url
@@ -255,3 +256,37 @@ def job_send_outreach(session) -> tuple[int, int, str]:
         f"{summary['sent']} sent, {summary['dry_run']} dry-run, "
         f"{summary['blocked']} blocked, {summary['failed']} failed",
     )
+
+
+# =========================================================================
+# Module: submission engine
+# =========================================================================
+
+
+def job_submit(session) -> tuple[int, int, str]:
+    """Work the submission queue. Dry run unless SUBMITTER_DRY_RUN=false."""
+    summary = run_submissions(session)
+    attempted = summary.pop("attempted", 0)
+    accepted = summary.get("submitted", 0)
+    if not attempted:
+        return 0, 0, "nothing queued (no target sites, or daily limits spent)"
+
+    detail = ", ".join(f"{k}={v}" for k, v in sorted(summary.items()))
+    mode = "DRY RUN" if settings.submitter_dry_run else "live"
+    return attempted, accepted, f"{mode}: {attempted} attempted ({detail})"
+
+
+def job_submit_report(session) -> tuple[int, int, str]:
+    """Tell you how much of the database your policy can actually reach."""
+    rep = reachability_report(session)
+    if not rep["total_attempts"]:
+        return 0, 0, "no submissions attempted yet"
+    lines = "\n".join(
+        f"  {k}: {v}" for k, v in sorted(rep["by_status"].items(), key=lambda x: -x[1])
+    )
+    telegram.send(
+        "<b>Submission report</b>\n"
+        f"accepted: <b>{rep['reachable']}</b> of {rep['total_attempts']} "
+        f"({rep['reachable_pct']}%)\n<pre>{lines}</pre>"
+    )
+    return rep["total_attempts"], rep["reachable"], f"{rep['reachable_pct']}% accepted"

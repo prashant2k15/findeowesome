@@ -43,6 +43,8 @@ JOB_DEFS = [
     ("find_contacts", jobs.job_find_contacts, lambda s: IntervalTrigger(hours=3, jitter=300)),
     ("draft_outreach", jobs.job_draft_outreach, lambda s: IntervalTrigger(hours=6, jitter=300)),
     ("send_outreach", jobs.job_send_outreach, lambda s: IntervalTrigger(hours=2, jitter=600)),
+    ("submit", jobs.job_submit, lambda s: IntervalTrigger(hours=s.job_submit_hours, jitter=600)),
+    ("submit_report", jobs.job_submit_report, lambda s: CronTrigger(hour=10, minute=0)),
     ("report", jobs.job_report, lambda s: CronTrigger(hour=settings.job_report_hour, minute=0)),
 ]
 

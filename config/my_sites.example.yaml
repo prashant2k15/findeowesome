@@ -1,0 +1,28 @@
+# Your sites. Copy to config/my_sites.yaml, fill in, then:
+#     blf site import config/my_sites.yaml
+#
+# This is the only input the submission engine needs. Every field here is
+# mapped onto whatever the remote form happens to call it.
+#
+# Fill in description, email and category: forms that require a field you have
+# left empty are recorded as failed rather than submitted with junk.
+
+sites:
+  - url: https://example.com
+    title: Example Tools
+    description_short: Free tools for small business owners.
+    description_long: >
+      Example Tools is a free suite of calculators and templates for small
+      business owners - invoicing, tax estimates and cash-flow planning, with
+      no signup required.
+    keywords: business tools, invoicing, calculators
+    category: Business
+    owner_name: Your Name
+    email: listings@example.com
+    company: Example Ltd
+    city: Mumbai
+    country: India
+    # used only by sites that create an account; harmless to leave unset
+    username: exampletools
+    password: ""
+    daily_limit: 30
