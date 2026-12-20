@@ -189,6 +189,23 @@ def test_working_template_error_is_retried_later(session):
     assert second["linked"] == 1
 
 
+@respx.mock
+def test_a_failing_host_is_left_for_a_later_run(session):
+    for i in range(6):
+        _site(session, f"https://s{i}.com/", f"s{i}.com")
+    session.add(LinkTemplate(template="https://busy.example/www/{{DOMAIN}}", host="busy.example",
+                             status=TPL_WORKS, links=5))
+    session.commit()
+    respx.get(url__regex=r".*/robots\.txt").mock(return_value=httpx.Response(404))
+    route = respx.get(url__regex=r"https://busy\.example/www/.*").mock(
+        return_value=httpx.Response(503))
+
+    summary = runner.run(session, workers=1, sites_per_batch=6)
+    assert route.call_count == runner.HOST_SLOW_AFTER     # the rest never waited on it
+    assert summary["retry_later"] == 6                    # nothing burnt
+    assert session.execute(select(InstantAttempt)).first() is None
+
+
 def test_timeouts_get_a_second_chance():
     assert not runner.is_permanent(runner.PageResult("error", detail="ReadTimeout: timed out"))
     assert runner.is_permanent(runner.PageResult("error", detail="ConnectError: [Errno 11001]"))

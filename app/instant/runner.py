@@ -56,6 +56,9 @@ log = logging.getLogger(__name__)
 
 PAGE_DEADLINE_SECONDS = 30
 HOST_DOWN_AFTER = 2
+# consecutive timeouts / 5xx from one host before the rest of its pages wait
+# for a later run (not burnt: a busy host is usually fine again tomorrow)
+HOST_SLOW_AFTER = 3
 
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -266,6 +269,7 @@ def run(
         # of the same site; once a host has refused connections twice in this
         # run, its remaining templates are not each made to wait for a timeout
         host_down: dict[str, int] = {}
+        host_slow: dict[str, int] = {}     # consecutive timeouts / 5xx
         host_guard = threading.Lock()
 
         def work(tpl_id: int, template: str, page: str, domain: str):
@@ -273,16 +277,27 @@ def run(
             with host_guard:
                 if host_down.get(host, 0) >= HOST_DOWN_AFTER:
                     return tpl_id, page, PageResult(IA_ERROR, detail="ConnectError: host down in this run")
+                if host_slow.get(host, 0) >= HOST_SLOW_AFTER:
+                    return tpl_id, page, PageResult(IA_ERROR, detail="ReadTimeout: host failing in this run")
             if not robots.allowed(page):
                 return tpl_id, page, PageResult(IA_ROBOTS, detail="robots.txt disallows")
             lock = throttle.acquire(host)
             try:
-                res = check_page(client, page, domain)
+                with host_guard:      # re-check: it may have tripped while we waited
+                    tripped = host_slow.get(host, 0) >= HOST_SLOW_AFTER
+                res = (PageResult(IA_ERROR, detail="ReadTimeout: host failing in this run")
+                       if tripped else check_page(client, page, domain))
             finally:
                 throttle.release(host, lock)
-            if res.status == IA_ERROR and res.detail.startswith(("ConnectError", "ConnectTimeout")):
-                with host_guard:
+            if tripped:
+                return tpl_id, page, res
+            with host_guard:
+                if res.status == IA_ERROR and res.detail.startswith(("ConnectError", "ConnectTimeout")):
                     host_down[host] = host_down.get(host, 0) + 1
+                elif res.status == IA_ERROR and not is_permanent(res):
+                    host_slow[host] = host_slow.get(host, 0) + 1
+                else:
+                    host_slow[host] = 0
             return tpl_id, page, res
 
         # Several sites share one pool: the per-host throttle still keeps one
