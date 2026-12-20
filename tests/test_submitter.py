@@ -495,6 +495,20 @@ def test_a_failure_from_one_sites_data_does_not_block_the_page_for_others(sessio
 
 
 @respx.mock
+def test_a_field_no_site_can_fill_blocks_the_page_for_every_site(session):
+    a = _site(session)
+    b = _site2(session)
+    _opportunity(session, "https://ok.com/submit")
+    session.commit()
+    form = SUBMIT_FORM.replace("</form>", '<input name="tool_name" required></form>')
+    get = respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=form))
+
+    runner.run(session, limit=5, dry_run=False, site_id=a.id)
+    assert get.call_count == 1
+    assert runner.queue_for_site(session, b, 10) == []      # b is not sent to fetch it again
+
+
+@respx.mock
 def test_a_crash_after_the_post_never_sends_the_form_again(session, monkeypatch):
     _site(session)
     _opportunity(session, "https://ok.com/submit")
@@ -555,8 +569,10 @@ def test_one_directory_gets_at_most_its_daily_share_across_sites(session, monkey
     _site2(session)
     _opportunity(session, "https://ok.com/submit")
     session.commit()
-    respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=SUBMIT_FORM))
+    get = respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=SUBMIT_FORM))
     post = respx.post("https://ok.com/add-listing.php").mock(
         return_value=httpx.Response(200, text="Thank you for your submission"))
     summary = runner.run(session, limit=5, dry_run=False)
     assert post.call_count == 1 and summary.get("deferred") == 1
+    # site 1: preview GET + fresh GET before the POST; site 2 is not fetched
+    assert get.call_count == 2

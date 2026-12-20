@@ -67,6 +67,12 @@ TERMINAL = (
 )
 
 
+# words in a missing-field name that a site record might be able to fill
+SITE_DATA_HINTS = ("mail", "owner", "contact", "pass", "user", "login", "phone", "tel",
+                   "mobile", "company", "business", "organi", "city", "town", "address",
+                   "zip", "postal", "country", "keyword")
+
+
 def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Opportunity]:
     """Opportunities this site has not been submitted to yet.
 
@@ -92,14 +98,20 @@ def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Oppor
     # a captcha / JS-only form / paywall / a form with no URL field is the
     # same for every one of your sites, so it is not fetched again for them.
     # Failures that depend on this site's data (a required field it has no
-    # value for) are NOT shared: another site may well have that value.
+    # value for, such as a phone or a password) are NOT shared: another site
+    # may well have that value. A required field no site record can fill
+    # (tool_name, pitch, ...) is the same for all of them.
+    pre_send = and_(Submission.status == SUB_FAILED, Submission.attempts == 0)
     blocked_anywhere = select(Submission.opportunity_id).where(
         or_(
             Submission.status.in_(SITE_INDEPENDENT_SKIPS),
-            and_(Submission.status == SUB_FAILED, Submission.attempts == 0,
-                 Submission.http_status.in_([404, 410])),
-            and_(Submission.status == SUB_FAILED, Submission.attempts == 0,
-                 Submission.detail == "form has no field that accepts a website URL"),
+            and_(pre_send, Submission.http_status.in_([404, 405, 410])),
+            and_(pre_send, Submission.http_status.in_([401, 403]),
+                 Submission.attempted_at >= utcnow() - timedelta(days=14)),
+            and_(pre_send, Submission.detail.like("TooManyRedirects%")),
+            and_(pre_send, Submission.detail == "form has no field that accepts a website URL"),
+            and_(pre_send, Submission.detail.like("required fields we cannot fill:%"),
+                 not_(or_(*[Submission.detail.ilike(f"%{h}%") for h in SITE_DATA_HINTS]))),
         )
     )
     previewed = select(Submission.opportunity_id).where(
@@ -178,6 +190,17 @@ def run(
 
             data = SiteData.from_model(site)
             queue = queue_for_site(session, site, max(budget, scan or settings.submitter_scan_size))
+            # one listing per directory per site, however many of its pages
+            # (category URLs, duplicates in the lists) are in the queue
+            posted_hosts = _posted_hosts(session, site.id)
+            directory_load = _directory_load_today(session)
+            if not dry_run:
+                # decide what is not worth a request before fetching anything:
+                # with hundreds of sites most directories are full for the day
+                queue = _drop_before_fetch(session, queue, site, posted_hosts,
+                                           directory_load, summary)
+                if not queue:
+                    continue
 
             # Pass 1 - read every page at once (GET only, never posts). Most
             # pages die here on a captcha or a JavaScript form, so this is
@@ -189,10 +212,6 @@ def run(
             # and stop once `budget` forms have really been sent.
             sent = 0
             previewed_ok = 0          # dry run: forms that would be sent, this site
-            # one listing per directory per site, however many of its pages
-            # (category URLs, duplicates in the lists) are in the queue
-            posted_hosts = _posted_hosts(session, site.id)
-            directory_load = _directory_load_today(session)
             for opp, target, preview in previews:
                 if dry_run and previewed_ok >= budget:
                     break
@@ -261,6 +280,35 @@ def run(
     return summary
 
 
+def _target(opp) -> str:
+    return opp.submission_url or opp.final_url or opp.url
+
+
+def _drop_before_fetch(session: Session, queue, site, posted_hosts, directory_load, summary) -> list:
+    """Live runs: drop pages that would not be sent anyway, without a GET.
+
+    A directory this site already has a request at is recorded as a
+    duplicate (final); a directory that has had its share of forms today is
+    left untouched for a later run.
+    """
+    keep = []
+    for opp in queue:
+        target = _target(opp)
+        host = root_domain(host_of(target))
+        if host in posted_hosts:
+            _record(session, opp, site, target, engine.SubmitResult(
+                SUB_SKIPPED_DUPLICATE, detail=f"this site already has a listing request at {host}"),
+                SUB_SKIPPED_DUPLICATE, posted=False)
+            summary[SUB_SKIPPED_DUPLICATE] = summary.get(SUB_SKIPPED_DUPLICATE, 0) + 1
+            summary["attempted"] += 1
+        elif directory_load.get(host, 0) >= settings.submitter_per_directory_daily:
+            summary["deferred"] = summary.get("deferred", 0) + 1
+        else:
+            keep.append(opp)
+    session.commit()
+    return keep
+
+
 def _directory_load_today(session: Session) -> dict[str, int]:
     """Forms sent to each directory in the last 24h, all sites together."""
     since = utcnow() - timedelta(days=1)
@@ -289,7 +337,7 @@ def _preview_all(client, queue, data: SiteData, allow) -> list:
     throttle = DomainThrottle(settings.per_domain_delay)
 
     def one(opp):
-        target = opp.submission_url or opp.final_url or opp.url
+        target = _target(opp)
         host = (urlsplit(target).hostname or "").lower()
         lock = throttle.acquire(host)
         try:
@@ -299,10 +347,7 @@ def _preview_all(client, queue, data: SiteData, allow) -> list:
 
     with ThreadPoolExecutor(max_workers=settings.checker_concurrency) as pool:
         results = list(pool.map(one, queue))
-    return [
-        (opp, opp.submission_url or opp.final_url or opp.url, res)
-        for opp, res in zip(queue, results)
-    ]
+    return [(opp, _target(opp), res) for opp, res in zip(queue, results)]
 
 
 def _record(session: Session, opp, site, target: str, result, status: str,
