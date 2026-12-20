@@ -526,6 +526,7 @@ def cmd_site_add(
 ) -> None:
     """Register one of your sites. This is the only input the engine needs."""
     from app.db.models import TargetSite
+    from app.instant.templates import site_root
     from app.processors.url_cleaner import canonical_url, host_of, root_domain
 
     clean = canonical_url(url)
@@ -535,7 +536,7 @@ def cmd_site_add(
 
     with session_scope() as s:
         existing = s.execute(select(TargetSite).where(TargetSite.url == clean)).scalar_one_or_none()
-        site = existing or TargetSite(url=clean, domain=root_domain(host_of(clean)), title=title)
+        site = existing or TargetSite(url=clean, domain=site_root(clean), title=title)
         site.title = title
         site.description_short = (description or site.description_short or "")[:255] or None
         site.description_long = description or site.description_long
@@ -563,6 +564,7 @@ def cmd_site_import(path: str = typer.Argument(..., help="YAML file, see config/
     import yaml
 
     from app.db.models import TargetSite
+    from app.instant.templates import site_root
     from app.processors.url_cleaner import canonical_url, host_of, root_domain
 
     data = yaml.safe_load(open(path, encoding="utf-8")) or {}
@@ -577,7 +579,7 @@ def cmd_site_import(path: str = typer.Argument(..., help="YAML file, see config/
             existing = s.execute(
                 select(TargetSite).where(TargetSite.url == clean)
             ).scalar_one_or_none()
-            site = existing or TargetSite(url=clean, domain=root_domain(host_of(clean)), title=e["title"])
+            site = existing or TargetSite(url=clean, domain=site_root(clean), title=e["title"])
             for f in (
                 "title", "description_short", "description_long", "keywords", "category",
                 "owner_name", "email", "company", "phone", "city", "country",

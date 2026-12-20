@@ -95,6 +95,18 @@ def test_find_site_link_prefers_dofollow():
     assert found["dofollow"] is True
 
 
+def test_a_site_on_a_shared_domain_is_its_own_site():
+    from app.instant.templates import site_root
+    assert site_root("https://www.geelagen.com/") == "geelagen.com"
+    assert site_root("https://arthryon.equalifieds.com/") == "arthryon.equalifieds.com"
+    hub = '<a href="https://equalifieds.com/">hub</a><a href="https://jellyglow.equalifieds.com/">sister</a>'
+    assert runner.find_site_link(hub, "https://r.example/x", "arthryon.equalifieds.com") is None
+    mine = hub + '<a href="https://arthryon.equalifieds.com/order">me</a>'
+    assert runner.find_site_link(mine, "https://r.example/x", "arthryon.equalifieds.com")["href"].endswith("/order")
+    # a root-domain site still counts its own subdomains, as before
+    assert runner.find_site_link('<a href="https://shop.mine.com/">s</a>', "https://r.example/", "mine.com")
+
+
 def test_find_site_link_none_when_only_text():
     assert runner.find_site_link("<p>mine.com is a site</p>", "https://s.example/", "mine.com") is None
 

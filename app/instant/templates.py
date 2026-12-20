@@ -91,4 +91,17 @@ def expand(template: str, site_url: str) -> str:
 
 
 def site_root(url: str) -> str:
-    return root_domain(host_of(url))
+    """The name a site is known by: its host without ``www.``.
+
+    For ``geelagen.com`` that is the registrable domain, as before; for a
+    site on a shared domain (``arthryon.equalifieds.com``) it is the
+    subdomain, so a link to the hub or to a sister site does not count.
+    """
+    host = host_of(url)
+    return host[4:] if host.startswith("www.") else host
+
+
+def links_to_site(host: str, site_key: str) -> bool:
+    """Is ``host`` the site itself or one of its subdomains?"""
+    host = (host or "").lower()
+    return bool(host) and (host == site_key or host.endswith("." + site_key))

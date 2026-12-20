@@ -15,6 +15,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.instant.templates import site_root
 from app.db.models import Backlink, InstantAttempt, Submission, TargetSite
 
 REPORT_COLUMNS = [
@@ -57,9 +58,9 @@ def export(session: Session, out_dir: Path) -> dict:
             real_page.setdefault(bid, url)
     rows = []
     for b in session.execute(select(Backlink).order_by(Backlink.target_domain, Backlink.id)).scalars():
-        if yours and b.target_domain not in yours:
-            continue
         method, site = _method(b.project)
+        if yours and not ({site, site_root(b.target_url or ""), b.target_domain} & yours):
+            continue
         rows.append({
             "your_site": site or b.target_domain,
             "backlink_page": real_page.get(b.id, b.source_url),

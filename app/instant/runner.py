@@ -49,7 +49,8 @@ from app.db.models import (
     TargetSite,
     utcnow,
 )
-from app.instant.templates import expand, normalise, reject_reason, site_root, template_host
+from app.instant.templates import (expand, links_to_site, normalise, reject_reason, site_root,
+                                   template_host)
 from app.processors.url_cleaner import root_domain
 from app.trackers.backlink_tracker import add_backlink
 
@@ -191,7 +192,7 @@ def find_site_link(html: str, page_url: str, site_domain: str) -> dict | None:
             continue
         absolute = urljoin(page_url, href)
         host = (urlsplit(absolute).hostname or "").lower()
-        if not host or root_domain(host) != site_domain:
+        if not links_to_site(host, site_domain):
             continue
         rel = (a.attributes.get("rel") or "").lower().strip()
         dofollow = not any(t in rel.split() for t in ("nofollow", "ugc", "sponsored"))
@@ -221,7 +222,7 @@ def check_page(client: httpx.Client, url: str, site_domain: str) -> PageResult:
     except Exception as exc:
         return PageResult(IA_ERROR, detail=f"{type(exc).__name__}: {exc}"[:200])
 
-    if root_domain((urlsplit(final).hostname or "").lower()) == site_domain:
+    if links_to_site((urlsplit(final).hostname or "").lower(), site_domain):
         return PageResult(IA_REDIRECT, code, final, detail="only redirects to the site")
 
     found = find_site_link(body.decode("utf-8", "ignore"), final, site_domain)
