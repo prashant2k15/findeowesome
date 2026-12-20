@@ -31,6 +31,7 @@ from app.db.models import (
     STATUS_LIVE,
     STATUS_REDIRECT,
     SUB_FAILED,
+    SUB_PENDING,
     SUB_SUBMITTED,
     Opportunity,
     Submission,
@@ -56,8 +57,15 @@ TERMINAL = (
 
 
 def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Opportunity]:
-    """Opportunities this site has not been submitted to yet."""
-    done = select(Submission.opportunity_id).where(Submission.target_site_id == site.id)
+    """Opportunities this site has not been submitted to yet.
+
+    A dry-run row (status ``pending``) does not count as done: it only shows
+    what would be sent, so a later live run must still be able to work it.
+    """
+    done = select(Submission.opportunity_id).where(
+        Submission.target_site_id == site.id,
+        Submission.status != SUB_PENDING,
+    )
 
     stmt = (
         select(Opportunity)
@@ -124,23 +132,36 @@ def run(
                     client, target, data, dry_run=dry_run, allow_blockers=allow
                 )
 
-                status = SUB_SUBMITTED if result.status == engine.SUB_PENDING_DRY else result.status
-                record = Submission(
-                    opportunity_id=opp.id,
-                    target_site_id=site.id,
-                    submit_url=target,
-                    method=result.method,
-                    engine="http",
-                    status="pending" if dry_run else status,
-                    http_status=result.http_status,
-                    result_url=result.result_url,
-                    detail=result.detail[:4000] if result.detail else None,
-                    fields_sent=result.fields_sent or {},
-                    blockers=result.blockers or [],
-                    attempts=0 if dry_run else 1,
-                    attempted_at=None if dry_run else utcnow(),
-                )
-                session.add(record)
+                # a dry run that was never posted keeps the row "pending";
+                # a blocker or a missing form is final in either mode
+                if result.status == engine.SUB_PENDING_DRY:
+                    status = SUB_PENDING
+                else:
+                    status = result.status
+
+                # reuse the dry-run row for this pair (the pair is unique)
+                record = session.execute(
+                    select(Submission).where(
+                        Submission.opportunity_id == opp.id,
+                        Submission.target_site_id == site.id,
+                    )
+                ).scalar_one_or_none()
+                if record is None:
+                    record = Submission(opportunity_id=opp.id, target_site_id=site.id)
+                    session.add(record)
+
+                posted = not dry_run and status != SUB_PENDING
+                record.submit_url = target
+                record.method = result.method
+                record.engine = "http"
+                record.status = status
+                record.http_status = result.http_status
+                record.result_url = result.result_url
+                record.detail = result.detail[:4000] if result.detail else None
+                record.fields_sent = result.fields_sent or {}
+                record.blockers = result.blockers or []
+                record.attempts = (record.attempts or 0) + (1 if posted else 0)
+                record.attempted_at = utcnow()
                 session.flush()
 
                 key = "dry_run" if dry_run else record.status

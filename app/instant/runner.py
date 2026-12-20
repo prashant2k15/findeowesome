@@ -1,0 +1,278 @@
+"""Instant backlinks: request each template page for each of your sites, keep
+only the pages that really link back.
+
+Rules:
+  * one GET per (template, site) pair, ever - the pair is unique in the DB
+  * robots.txt honoured, one in-flight request per host, configurable gap
+  * a template that only redirects to your site is NOT a backlink
+  * a link counts only when an ``<a href>`` on the page points at your domain;
+    it is then stored in the backlink tracker as already verified, and the
+    tracker re-checks it on its normal schedule from then on
+  * templates learn: after a template has been tried on ``learn_after`` sites
+    without producing one link it is retired, so the next site skips it
+"""
+from __future__ import annotations
+
+import json
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+from selectolax.parser import HTMLParser
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.checkers.live_checker import MAX_BODY_BYTES, DomainThrottle, RobotsCache
+from app.config import settings
+from app.db.models import (
+    IA_ERROR,
+    IA_LINKED,
+    IA_NOLINK,
+    IA_REDIRECT,
+    IA_ROBOTS,
+    LINK_LIVE,
+    TPL_DEAD,
+    TPL_NOLINK,
+    TPL_UNTESTED,
+    TPL_WORKS,
+    InstantAttempt,
+    LinkTemplate,
+    TargetSite,
+    utcnow,
+)
+from app.instant.templates import expand, normalise, reject_reason, site_root, template_host
+from app.processors.url_cleaner import root_domain
+from app.trackers.backlink_tracker import add_backlink
+
+log = logging.getLogger(__name__)
+
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+)
+
+
+# --- loading templates ----------------------------------------------------
+def load_source(text: str) -> list[str]:
+    """A source is a JSON list, a JSON object holding one, or one URL per line."""
+    text = (text or "").strip()
+    if not text:
+        return []
+    if text[0] in "[{":
+        data = json.loads(text)
+        if isinstance(data, dict):
+            data = next((v for v in data.values() if isinstance(v, list)), [])
+        return [str(x) for x in data if isinstance(x, str)]
+    return [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+
+
+def sync_templates(session: Session, sources: list[str], client: httpx.Client | None = None) -> dict:
+    """Download every source list and store the templates worth trying."""
+    own = client or httpx.Client(timeout=settings.request_timeout, follow_redirects=True)
+    have = set(session.execute(select(LinkTemplate.template)).scalars())
+    stats = {"seen": 0, "added": 0, "rejected": 0, "sources_failed": 0}
+    try:
+        for src in sources:
+            try:
+                r = own.get(src)
+                r.raise_for_status()
+                items = load_source(r.text)
+            except Exception as exc:
+                log.warning("template source failed %s: %s", src, exc)
+                stats["sources_failed"] += 1
+                continue
+            for raw in items:
+                stats["seen"] += 1
+                t = normalise(raw)
+                if reject_reason(t):
+                    stats["rejected"] += 1
+                    continue
+                if t in have or len(t) > 1024:
+                    continue
+                have.add(t)
+                session.add(LinkTemplate(template=t, host=template_host(t), source=src[:512]))
+                stats["added"] += 1
+        session.flush()
+    finally:
+        if client is None:
+            own.close()
+    return stats
+
+
+# --- checking one page ----------------------------------------------------
+@dataclass
+class PageResult:
+    status: str
+    http_status: int | None = None
+    final_url: str | None = None
+    href: str | None = None
+    rel: str | None = None
+    dofollow: bool | None = None
+    anchor: str | None = None
+    detail: str = ""
+
+
+def find_site_link(html: str, page_url: str, site_domain: str) -> dict | None:
+    """The best <a href> on the page that points at the site: dofollow first."""
+    best = None
+    for a in HTMLParser(html or "").css("a[href]"):
+        href = (a.attributes.get("href") or "").strip()
+        if not href or href.startswith(("#", "mailto:", "javascript:", "tel:")):
+            continue
+        absolute = urljoin(page_url, href)
+        host = (urlsplit(absolute).hostname or "").lower()
+        if not host or root_domain(host) != site_domain:
+            continue
+        rel = (a.attributes.get("rel") or "").lower().strip()
+        dofollow = not any(t in rel.split() for t in ("nofollow", "ugc", "sponsored"))
+        found = {"href": absolute, "rel": rel or None, "dofollow": dofollow,
+                 "anchor": a.text(strip=True)[:255]}
+        if dofollow:
+            return found
+        best = best or found
+    return best
+
+
+def check_page(client: httpx.Client, url: str, site_domain: str) -> PageResult:
+    try:
+        with client.stream("GET", url) as resp:
+            code = resp.status_code
+            final = str(resp.url)
+            if code >= 400:
+                return PageResult(IA_ERROR, code, final, detail=f"HTTP {code}")
+            body = b""
+            for chunk in resp.iter_bytes(32_768):
+                body += chunk
+                if len(body) >= MAX_BODY_BYTES * 3:
+                    break
+    except Exception as exc:
+        return PageResult(IA_ERROR, detail=f"{type(exc).__name__}: {exc}"[:200])
+
+    if root_domain((urlsplit(final).hostname or "").lower()) == site_domain:
+        return PageResult(IA_REDIRECT, code, final, detail="only redirects to the site")
+
+    found = find_site_link(body.decode("utf-8", "ignore"), final, site_domain)
+    if not found:
+        return PageResult(IA_NOLINK, code, final, detail="page has no link to the site")
+    return PageResult(IA_LINKED, code, final, href=found["href"], rel=found["rel"],
+                      dofollow=found["dofollow"], anchor=found["anchor"])
+
+
+# --- the run --------------------------------------------------------------
+def _queue(session: Session, site: TargetSite, limit: int | None) -> list[LinkTemplate]:
+    done = select(InstantAttempt.template_id).where(InstantAttempt.target_site_id == site.id)
+    stmt = (
+        select(LinkTemplate)
+        .where(LinkTemplate.status.in_([TPL_WORKS, TPL_UNTESTED]), LinkTemplate.id.notin_(done))
+        # proven templates first, then untested
+        .order_by((LinkTemplate.status == TPL_WORKS).desc(), LinkTemplate.links.desc(), LinkTemplate.id)
+    )
+    if limit:
+        stmt = stmt.limit(limit)
+    return list(session.execute(stmt).scalars())
+
+
+def run(
+    session: Session,
+    site_id: int | None = None,
+    limit: int | None = None,
+    workers: int | None = None,
+    learn_after: int = 2,
+    commit_every: int = 25,
+) -> dict:
+    stmt = select(TargetSite).where(TargetSite.enabled.is_(True))
+    if site_id:
+        stmt = stmt.where(TargetSite.id == site_id)
+    sites = list(session.execute(stmt).scalars())
+    summary: dict[str, int] = {"sites": len(sites), "attempted": 0, IA_LINKED: 0, "dofollow": 0}
+    if not sites:
+        return summary
+
+    throttle = DomainThrottle(settings.per_domain_delay)
+    headers = {
+        "User-Agent": settings.submitter_user_agent or BROWSER_UA,
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    with httpx.Client(timeout=settings.request_timeout, headers=headers,
+                      follow_redirects=True, max_redirects=5, verify=False) as client:
+        robots = RobotsCache(client)
+
+        def work(tpl_id: int, template: str, page: str, domain: str):
+            if not robots.allowed(page):
+                return tpl_id, page, PageResult(IA_ROBOTS, detail="robots.txt disallows")
+            host = (urlsplit(page).hostname or "").lower()
+            lock = throttle.acquire(host)
+            try:
+                return tpl_id, page, check_page(client, page, domain)
+            finally:
+                throttle.release(host, lock)
+
+        for site in sites:
+            domain = site_root(site.url)
+            queue = _queue(session, site, limit)
+            log.info("instant: %s - %d templates to try", site.domain, len(queue))
+            by_id = {t.id: t for t in queue}
+            jobs = [(t.id, t.template, expand(t.template, site.url), domain) for t in queue]
+
+            with ThreadPoolExecutor(max_workers=workers or settings.checker_concurrency) as pool:
+                for tpl_id, page, res in pool.map(lambda j: work(*j), jobs):
+                    tpl = by_id[tpl_id]
+                    att = InstantAttempt(
+                        template_id=tpl_id, target_site_id=site.id, page_url=page[:2048],
+                        final_url=(res.final_url or "")[:2048] or None, status=res.status,
+                        http_status=res.http_status, link_href=res.href, is_dofollow=res.dofollow,
+                        detail=res.detail[:1000] or None,
+                    )
+                    session.add(att)
+                    summary["attempted"] += 1
+                    summary[res.status] = summary.get(res.status, 0) + 1
+
+                    if res.status != IA_ROBOTS:
+                        tpl.tries += 1
+                    tpl.last_tried = utcnow()
+                    if res.status == IA_LINKED:
+                        tpl.links += 1
+                        tpl.dofollow_links += int(bool(res.dofollow))
+                        tpl.status = TPL_WORKS
+                        summary["dofollow"] += int(bool(res.dofollow))
+                        link = add_backlink(session, res.final_url or page, res.href,
+                                            anchor=site.title, project=f"instant:{site.domain}"[:64],
+                                            notes=f"instant template #{tpl_id}")
+                        if link is not None:
+                            link.status = LINK_LIVE
+                            link.http_status = res.http_status
+                            link.is_dofollow = res.dofollow
+                            link.rel = (res.rel or None) and res.rel[:128]
+                            link.anchor_found = res.anchor or None
+                            link.first_seen_live = link.first_seen_live or utcnow()
+                            link.last_checked = utcnow()
+                            link.check_count = (link.check_count or 0) + 1
+                            session.flush()
+                            att.backlink_id = link.id
+                    elif tpl.links == 0 and tpl.tries >= learn_after:
+                        tpl.status = TPL_DEAD if res.status in (IA_ERROR, IA_REDIRECT) else TPL_NOLINK
+                    session.flush()
+                    # commit in small chunks: progress survives an interruption,
+                    # and SQLite's single writer lock is never held for long
+                    if summary["attempted"] % commit_every == 0:
+                        session.commit()
+            session.commit()
+            log.info("instant: %s done", site.domain)
+    return summary
+
+
+def status(session: Session) -> dict:
+    tpl = dict(session.execute(
+        select(LinkTemplate.status, func.count(LinkTemplate.id)).group_by(LinkTemplate.status)).all())
+    att = dict(session.execute(
+        select(InstantAttempt.status, func.count(InstantAttempt.id)).group_by(InstantAttempt.status)).all())
+    per_site = session.execute(
+        select(TargetSite.domain, func.count(InstantAttempt.id))
+        .join(InstantAttempt, InstantAttempt.target_site_id == TargetSite.id)
+        .where(InstantAttempt.status == IA_LINKED)
+        .group_by(TargetSite.domain)
+    ).all()
+    return {"templates": tpl, "attempts": att, "linked_per_site": dict(per_site)}

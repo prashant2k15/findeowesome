@@ -1,0 +1,12 @@
+# Public lists of "site report" URL templates for `blf instant sync`.
+#
+# A source is a JSON list (or an object holding one) or plain text, one
+# template per line. Placeholders: {{DOMAIN}}, {{URL}}, {{NOPROTOCOL_URL}},
+# {{ENCODE_URL}}, {{ENCODE_NOPROTOCOL_URL}}, {{ENCODE_DOMAIN}}, {{HOST}}.
+#
+# Most entries in public lists are open redirects or search pages, which never
+# hold a link; they are dropped at sync time. Everything else is proven by
+# loading the page: only a real <a href> to your domain counts.
+
+sources:
+  - https://raw.githubusercontent.com/backlink-generator-tool/backlink-generator-tool/main/backlink-templates.json

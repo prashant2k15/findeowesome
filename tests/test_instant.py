@@ -1,0 +1,135 @@
+"""Instant backlinks: template filtering, expansion, link proof, learning."""
+from __future__ import annotations
+
+import httpx
+import pytest
+import respx
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from app.db.models import (
+    IA_LINKED,
+    IA_NOLINK,
+    IA_REDIRECT,
+    TPL_NOLINK,
+    TPL_WORKS,
+    Backlink,
+    Base,
+    InstantAttempt,
+    LinkTemplate,
+    TargetSite,
+)
+from app.instant import runner
+from app.instant.templates import expand, normalise, reject_reason
+
+
+@pytest.fixture()
+def session():
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    s = sessionmaker(bind=eng, expire_on_commit=False)()
+    yield s
+    s.close()
+
+
+def _site(session, url="https://mine.com/", domain="mine.com"):
+    s = TargetSite(url=url, domain=domain, title="Mine", daily_limit=10)
+    session.add(s)
+    session.flush()
+    return s
+
+
+# --- templates -------------------------------------------------------------
+@pytest.mark.parametrize("tpl,reason", [
+    ("https://stats.example/www/{{DOMAIN}}", None),
+    ("https://{{DOMAIN}}.clearstats.example/", None),
+    ("https://site.example/report?domain={{DOMAIN}}", None),
+    ("https://x.example/out.php?url={{ENCODE_URL}}", "redirect"),
+    ("https://x.example/redirect?to={{URL}}", "redirect"),
+    ("https://images.google.sc/url?sa=t&url={{ENCODE_URL}}", "search engine"),
+    ("https://find.example/search?q={{DOMAIN}}", "search page"),
+    ("https://x.example/static/page", "no placeholder"),
+    ("https://x.example/{{WHAT}}", "unknown placeholder"),
+])
+def test_reject_reason(tpl, reason):
+    assert reject_reason(tpl) == reason
+
+
+def test_typo_placeholder_is_normalised():
+    assert normalise("http://a.example/www.${{NOPROTOCOL_URL}}/x") == "http://a.example/www.{{NOPROTOCOL_URL}}/x"
+
+
+def test_expand_fills_every_placeholder():
+    url = "https://www.mine.com/"
+    assert expand("https://s.example/www/{{DOMAIN}}", url) == "https://s.example/www/mine.com"
+    assert expand("https://s.example/?u={{ENCODE_URL}}", url) == "https://s.example/?u=https%3A%2F%2Fwww.mine.com"
+    assert expand("https://s.example/{{NOPROTOCOL_URL}}", url) == "https://s.example/www.mine.com"
+    assert expand("https://{{SECOND_LEVEL_DOMAIN}}.s.example/", url) == "https://mine.s.example/"
+
+
+def test_load_source_accepts_json_and_text():
+    assert runner.load_source('["https://a.example/{{DOMAIN}}"]') == ["https://a.example/{{DOMAIN}}"]
+    assert runner.load_source('{"t": ["https://a.example/{{DOMAIN}}"]}') == ["https://a.example/{{DOMAIN}}"]
+    assert runner.load_source("# c\nhttps://a.example/{{DOMAIN}}\n\n") == ["https://a.example/{{DOMAIN}}"]
+
+
+# --- link proof --------------------------------------------------------------
+def test_find_site_link_prefers_dofollow():
+    html = """<a href="https://mine.com/" rel="nofollow">Mine</a>
+              <a href="http://www.mine.com/faq">Mine FAQ</a>
+              <a href="https://other.com/">x</a>"""
+    found = runner.find_site_link(html, "https://s.example/www/mine.com", "mine.com")
+    assert found["href"] == "http://www.mine.com/faq"
+    assert found["dofollow"] is True
+
+
+def test_find_site_link_none_when_only_text():
+    assert runner.find_site_link("<p>mine.com is a site</p>", "https://s.example/", "mine.com") is None
+
+
+@respx.mock
+def test_check_page_rejects_a_redirect_to_the_site():
+    respx.get("https://s.example/go/mine.com").mock(
+        return_value=httpx.Response(302, headers={"Location": "https://mine.com/"}))
+    respx.get("https://mine.com/").mock(return_value=httpx.Response(200, text='<a href="https://mine.com/">x</a>'))
+    with httpx.Client(follow_redirects=True) as c:
+        res = runner.check_page(c, "https://s.example/go/mine.com", "mine.com")
+    assert res.status == IA_REDIRECT
+
+
+# --- the run -----------------------------------------------------------------
+@respx.mock
+def test_run_keeps_only_pages_that_link_and_learns(session):
+    a = _site(session)
+    b = _site(session, "https://second.com/", "second.com")
+    session.add_all([
+        LinkTemplate(template="https://good.example/www/{{DOMAIN}}", host="good.example"),
+        LinkTemplate(template="https://empty.example/www/{{DOMAIN}}", host="empty.example"),
+    ])
+    session.commit()
+
+    for d in ("mine.com", "second.com"):
+        respx.get(f"https://good.example/www/{d}").mock(
+            return_value=httpx.Response(200, text=f'<a href="https://{d}/">{d}</a>'))
+        respx.get(f"https://empty.example/www/{d}").mock(
+            return_value=httpx.Response(200, text="<p>nothing here</p>"))
+    respx.get(url__regex=r".*/robots\.txt").mock(return_value=httpx.Response(404))
+
+    summary = runner.run(session, workers=2, learn_after=2)
+    session.commit()
+
+    assert summary["linked"] == 2
+    links = list(session.execute(select(Backlink)).scalars())
+    assert {l.target_domain for l in links} == {"mine.com", "second.com"}
+    assert all(l.status == "live" and l.is_dofollow for l in links)
+
+    tpls = {t.host: t for t in session.execute(select(LinkTemplate)).scalars()}
+    assert tpls["good.example"].status == TPL_WORKS
+    assert tpls["empty.example"].status == TPL_NOLINK       # retired after 2 sites
+
+    statuses = sorted(x.status for x in session.execute(select(InstantAttempt)).scalars())
+    assert statuses == [IA_LINKED, IA_LINKED, IA_NOLINK, IA_NOLINK]
+
+    # second run: every pair is done, nothing is requested again
+    again = runner.run(session, workers=2)
+    assert again["attempted"] == 0

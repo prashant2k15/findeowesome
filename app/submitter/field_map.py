@@ -157,7 +157,7 @@ def build_payload(form, data: SiteData) -> tuple[dict[str, str], list[str]]:
     # agreement checkboxes (terms, rules) must be ticked to pass validation
     for name in form.checkboxes:
         meta = form.field_meta.get(name, {})
-        if re.search(r"(agree|terms|rules|accept|confirm|reciprocal)", name, re.I):
+        if re.search(r"(agree|terms|rules|accept|confirm)", name, re.I):
             payload[name] = meta.get("value", "1")
 
     if form.submit_name:

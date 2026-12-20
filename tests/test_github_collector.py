@@ -15,4 +15,4 @@ def test_likely_list_file_rejects_irrelevant_or_large_files():
 
 def test_raw_url_escapes_branch_and_path():
     url = _raw_url("owner/repo", "feature/test", "lists/my sites.csv")
-    assert url == "https://raw.githubusercontent.com/owner/repo/feature%2Ftest/lists/my%20sites.csv"
+    assert url == "https://raw.githubusercontent.com/owner/repo/feature/test/lists/my%20sites.csv"

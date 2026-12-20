@@ -701,5 +701,120 @@ def cmd_submit_status() -> None:
         console.print("[yellow]nothing attempted yet - run `blf submit probe` first[/yellow]")
 
 
+# --- instant backlinks ---------------------------------------------------
+instant_app = typer.Typer(help="Instant backlinks from public site-report pages")
+app.add_typer(instant_app, name="instant")
+
+
+def _instant_sources() -> list[str]:
+    import yaml
+
+    from app.config import settings
+
+    path = settings.config_dir / "instant_sources.yaml"
+    if not path.exists():
+        return []
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return [s for s in (data.get("sources") or []) if isinstance(s, str)]
+
+
+@instant_app.command("sync")
+def cmd_instant_sync() -> None:
+    """Download the template lists in config/instant_sources.yaml."""
+    from app.instant.runner import sync_templates
+
+    sources = _instant_sources()
+    if not sources:
+        console.print("[yellow]no sources in config/instant_sources.yaml[/yellow]")
+        raise typer.Exit(1)
+    with session_scope() as s:
+        console.print(sync_templates(s, sources))
+
+
+@instant_app.command("run")
+def cmd_instant_run(
+    site_id: int = typer.Option(None, "--site-id", help="only this target site"),
+    limit: int = typer.Option(None, help="max templates per site this run"),
+    workers: int = typer.Option(None, help="parallel requests (different hosts)"),
+    learn_after: int = typer.Option(2, help="retire a template after N sites with no link"),
+) -> None:
+    """Request every template page for your sites and keep the ones that link back."""
+    from app.instant.runner import run
+
+    with session_scope() as s:
+        summary = run(s, site_id=site_id, limit=limit, workers=workers, learn_after=learn_after)
+    console.print(summary)
+
+
+@instant_app.command("status")
+def cmd_instant_status() -> None:
+    """Templates by status, attempts by result, verified links per site."""
+    from app.instant.runner import status
+
+    with session_scope() as s:
+        console.print(status(s))
+
+
+@app.command("backlinks-report")
+def cmd_backlinks_report() -> None:
+    """Write exports/backlinks_report.csv and exports/submission_attempts.csv."""
+    from app.config import settings
+    from app.exporters.backlinks_report import export
+
+    with session_scope() as s:
+        console.print(export(s, settings.export_dir))
+
+
+# --- network assignment (dry-run planner, see NETWORK_WORKFLOW.md) ------
+network_app = typer.Typer(help="Plan which of your sites link to which (dry run only)")
+app.add_typer(network_app, name="network")
+
+
+@network_app.command("clean")
+def cmd_network_clean(
+    src: str = typer.Argument(..., help="CSV with a 'domain' column"),
+    out: str = typer.Argument(..., help="where to write the cleaned CSV"),
+) -> None:
+    """Lowercase, strip protocol/path/www, validate and de-duplicate domains."""
+    from app.inventory import clean_domains, read_csv, write_csv
+
+    valid, invalid = clean_domains(read_csv(src))
+    write_csv(out, valid)
+    console.print(f"{len(valid)} valid domains -> {out}; {len(invalid)} invalid")
+    for bad in invalid[:20]:
+        console.print(f"  [yellow]invalid[/yellow] {bad}")
+
+
+@network_app.command("plan")
+def cmd_network_plan(
+    sources: str = typer.Option(None, help="CSV of source sites (domain column)"),
+    targets: str = typer.Option(None, help="CSV of target inventory (domain column)"),
+    output: str = typer.Option(None, help="assignment CSV to write"),
+    links_per_website: int = typer.Option(None),
+    websites_per_batch: int = typer.Option(None),
+) -> None:
+    """Write the deterministic source -> target assignment CSV. Changes no website."""
+    import yaml
+
+    from app.assignment_export import export_assignments
+    from app.config import settings
+    from app.inventory import read_csv
+
+    cfg_path = settings.config_dir / "network_assignment.yaml"
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
+    cfg = cfg or {}
+    sources = sources or cfg.get("source_sites_file", "imports/source_sites.csv")
+    targets = targets or cfg.get("target_inventory_file", "imports/target_inventory.csv")
+    output = output or cfg.get("output_file", "exports/network_assignments.csv")
+    rows = export_assignments(
+        read_csv(sources),
+        read_csv(targets),
+        output,
+        links_per_website=links_per_website or int(cfg.get("links_per_website", 10)),
+        websites_per_batch=websites_per_batch or int(cfg.get("websites_per_batch", 10)),
+    )
+    console.print(f"{len(rows)} source sites planned -> {output} (dry run, nothing deployed)")
+
+
 if __name__ == "__main__":
     app()

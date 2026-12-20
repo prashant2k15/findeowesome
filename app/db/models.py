@@ -382,3 +382,60 @@ class Submission(Base):
         UniqueConstraint("opportunity_id", "target_site_id", name="uq_submission_pair"),
         Index("ix_submissions_status_site", "status", "target_site_id"),
     )
+
+
+# =========================================================================
+# Module: instant backlinks (public "site report" pages)
+# =========================================================================
+# Many public tools (site-info, whois, SEO-report, worth calculators) build a
+# page for any domain the moment it is requested, and that page links to the
+# domain. A template is one such URL pattern with a {{DOMAIN}}-style
+# placeholder. Nothing is posted: one GET per site, then the page is read to
+# see whether the link is really there.
+
+TPL_UNTESTED = "untested"
+TPL_WORKS = "works"        # produced a verified link at least once
+TPL_NOLINK = "nolink"      # page loads but never links to the site
+TPL_DEAD = "dead"          # errors / 4xx-5xx / redirects to the site itself
+
+IA_LINKED = "linked"       # page holds a link to the site: a real backlink
+IA_NOLINK = "nolink"
+IA_REDIRECT = "redirect"   # template only redirected to the site (not a link)
+IA_ERROR = "error"
+IA_ROBOTS = "robots"       # robots.txt disallows it
+
+
+class LinkTemplate(Base):
+    __tablename__ = "link_templates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    template: Mapped[str] = mapped_column(String(1024), unique=True)
+    host: Mapped[str] = mapped_column(String(255), index=True)
+    source: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default=TPL_UNTESTED, index=True)
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    links: Mapped[int] = mapped_column(Integer, default=0)
+    dofollow_links: Mapped[int] = mapped_column(Integer, default=0)
+    last_tried: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class InstantAttempt(Base):
+    __tablename__ = "instant_attempts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    template_id: Mapped[int] = mapped_column(Integer, index=True)
+    target_site_id: Mapped[int] = mapped_column(Integer, index=True)
+    page_url: Mapped[str] = mapped_column(String(2048))
+    final_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    link_href: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    is_dofollow: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    backlink_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("template_id", "target_site_id", name="uq_instant_pair"),
+    )

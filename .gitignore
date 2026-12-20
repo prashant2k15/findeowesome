@@ -13,3 +13,4 @@ exports/*.json
 .DS_Store
 *.log
 exports/LAST_EXPORT.txt
+config/my_sites.yaml

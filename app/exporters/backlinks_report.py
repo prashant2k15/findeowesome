@@ -1,0 +1,99 @@
+"""One CSV answering "where were backlinks built for my sites?".
+
+Two files, both rewritten on every export:
+
+* ``backlinks_report.csv`` - one row per tracked backlink (instant pages and
+  accepted form submissions), with the status the tracker last saw.
+* ``submission_attempts.csv`` - every form attempt, including skips, with
+  the reason, so nothing that was tried is hidden.
+"""
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db.models import Backlink, Submission, TargetSite
+
+REPORT_COLUMNS = [
+    "your_site", "backlink_page", "backlink_domain", "links_to", "method",
+    "status", "dofollow", "rel", "anchor", "http_status", "first_seen_live",
+    "last_checked", "notes",
+]
+ATTEMPT_COLUMNS = [
+    "your_site", "submit_page", "status", "detail", "http_status", "attempted_at",
+]
+
+
+def _iso(dt) -> str:
+    return dt.strftime("%Y-%m-%d %H:%M") if dt else ""
+
+
+def _method(project: str | None) -> tuple[str, str]:
+    project = project or ""
+    if project.startswith("instant:"):
+        return "instant page", project.split(":", 1)[1]
+    if project.startswith("submission:"):
+        return "form submission", project.split(":", 1)[1]
+    return "manual", project
+
+
+def export(session: Session, out_dir: Path) -> dict:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sites = {s.id: s.domain for s in session.execute(select(TargetSite)).scalars()}
+
+    # only links to sites you registered: old test rows stay out of the report
+    yours = set(sites.values())
+    rows = []
+    for b in session.execute(select(Backlink).order_by(Backlink.target_domain, Backlink.id)).scalars():
+        if yours and b.target_domain not in yours:
+            continue
+        method, site = _method(b.project)
+        rows.append({
+            "your_site": site or b.target_domain,
+            "backlink_page": b.source_url,
+            "backlink_domain": b.source_domain,
+            "links_to": b.target_url,
+            "method": method,
+            "status": b.status,
+            "dofollow": "" if b.is_dofollow is None else ("yes" if b.is_dofollow else "no"),
+            "rel": b.rel or "",
+            "anchor": b.anchor_found or "",
+            "http_status": b.http_status or "",
+            "first_seen_live": _iso(b.first_seen_live),
+            "last_checked": _iso(b.last_checked),
+            "notes": b.notes or "",
+        })
+    report = out_dir / "backlinks_report.csv"
+    with report.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=REPORT_COLUMNS)
+        w.writeheader()
+        w.writerows(rows)
+
+    attempts = []
+    for sub in session.execute(select(Submission).order_by(Submission.target_site_id, Submission.id)).scalars():
+        attempts.append({
+            "your_site": sites.get(sub.target_site_id, sub.target_site_id),
+            "submit_page": sub.submit_url,
+            "status": sub.status,
+            "detail": (sub.detail or "")[:300],
+            "http_status": sub.http_status or "",
+            "attempted_at": _iso(sub.attempted_at),
+        })
+    attempts_path = out_dir / "submission_attempts.csv"
+    with attempts_path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=ATTEMPT_COLUMNS)
+        w.writeheader()
+        w.writerows(attempts)
+
+    live = sum(1 for r in rows if r["status"] == "live")
+    return {
+        "report": str(report),
+        "attempts": str(attempts_path),
+        "backlinks": len(rows),
+        "live": live,
+        "dofollow_live": sum(1 for r in rows if r["status"] == "live" and r["dofollow"] == "yes"),
+        "submission_attempts": len(attempts),
+    }

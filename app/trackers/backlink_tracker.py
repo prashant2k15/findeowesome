@@ -1,4 +1,4 @@
-"""Verify the links you placed: is it still on the page, and is it dofollow?""
+"""Verify the links you placed: is it still on the page, and is it dofollow?"""
 from __future__ import annotations
 
 import logging

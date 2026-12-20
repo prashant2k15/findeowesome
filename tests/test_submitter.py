@@ -364,6 +364,36 @@ def test_successful_submission_becomes_a_tracked_backlink(session):
     assert sub.backlink_id == link.id
 
 
+@respx.mock
+def test_dry_run_does_not_block_the_later_live_run(session):
+    """A dry run only previews; the same pair must still be submittable live."""
+    _site(session)
+    _opportunity(session, "https://ok.com/submit")
+    session.commit()
+
+    respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=SUBMIT_FORM))
+    post = respx.post("https://ok.com/add-listing.php").mock(
+        return_value=httpx.Response(200, text="Thank you for your submission")
+    )
+
+    runner.run(session, limit=5, dry_run=True)
+    session.commit()
+    assert not post.called
+    assert session.execute(select(Submission)).scalar_one().status == "pending"
+
+    runner.run(session, limit=5, dry_run=False)
+    session.commit()
+    assert post.called
+    sub = session.execute(select(Submission)).scalar_one()   # same row, not a duplicate
+    assert sub.status == SUB_SUBMITTED
+    assert sub.attempts == 1
+
+    # and a finished pair is never posted twice
+    before = post.call_count
+    runner.run(session, limit=5, dry_run=False)
+    assert post.call_count == before
+
+
 def test_reachability_report_counts_what_policy_blocked(session):
     site = _site(session)
     for i, status in enumerate(

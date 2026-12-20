@@ -72,6 +72,9 @@ def _likely_list_file(path: str, size: int | None = None) -> bool:
     return name.startswith("readme") or any(hint in lower for hint in LIST_NAME_HINTS)
 
 
+_RATE_LIMIT_WARNED = False
+
+
 def _candidate_files(client: httpx.Client, full: str, branch: str) -> list[str]:
     """Return a bounded set of likely public list files from a repository."""
     candidates = ["README.md"]
@@ -79,6 +82,15 @@ def _candidate_files(client: httpx.Client, full: str, branch: str) -> list[str]:
         # Git trees require a tree SHA, not a branch name. Resolve the branch
         # ref first so repositories whose default branch is not `main` work.
         ref = client.get(f"{API}/repos/{full}/git/ref/heads/{quote(branch, safe='')}")
+        if ref.status_code in (403, 429):
+            global _RATE_LIMIT_WARNED
+            if not _RATE_LIMIT_WARNED:
+                _RATE_LIMIT_WARNED = True
+                log.warning(
+                    "GitHub API rate limit hit: only README files are registered for the "
+                    "remaining repos. Set GITHUB_TOKEN (60 -> 5000 requests/hour)."
+                )
+            return candidates
         if ref.status_code != 200:
             return candidates
         tree_sha = ((ref.json().get("object") or {}).get("sha"))
