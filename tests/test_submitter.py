@@ -410,3 +410,25 @@ def test_reachability_report_counts_what_policy_blocked(session):
     assert rep["reachable"] == 1
     assert rep["reachable_pct"] == 25.0
     assert rep["by_status"][SUB_SKIPPED_CAPTCHA] == 2
+
+
+@respx.mock
+def test_skipped_pages_do_not_use_up_the_budget(session):
+    """With limit=1, two captcha pages must not stop the one usable form."""
+    _site(session)
+    _opportunity(session, "https://cap1.com/submit", score=0.9)
+    _opportunity(session, "https://cap2.com/submit", score=0.8)
+    _opportunity(session, "https://ok.com/submit", score=0.1)
+    session.commit()
+
+    captcha = SUBMIT_FORM.replace('<input type="hidden"', '<div class="g-recaptcha"></div><input type="hidden"')
+    respx.get("https://cap1.com/submit").mock(return_value=httpx.Response(200, text=captcha))
+    respx.get("https://cap2.com/submit").mock(return_value=httpx.Response(200, text=captcha))
+    respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=SUBMIT_FORM))
+    post = respx.post("https://ok.com/add-listing.php").mock(
+        return_value=httpx.Response(200, text="Thank you for your submission"))
+
+    summary = runner.run(session, limit=1, dry_run=False, scan=10)
+    assert post.called
+    assert summary.get(SUB_SUBMITTED) == 1
+    assert summary.get(SUB_SKIPPED_CAPTCHA) == 2

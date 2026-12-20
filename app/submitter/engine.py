@@ -70,6 +70,7 @@ class SubmitResult:
     fields_sent: dict | None = None
     blockers: list[str] | None = None
     method: str | None = None
+    posted: bool = False      # True once the form was actually sent
 
 
 def make_client() -> httpx.Client:
@@ -162,6 +163,7 @@ def submit_one(
             detail=f"{type(exc).__name__}: {exc}"[:300],
             fields_sent=payload,
             method=form.method,
+            posted=True,   # it may have reached the site: never resend
         )
 
     status, detail = read_response(resp)
@@ -172,6 +174,7 @@ def submit_one(
         detail=detail,
         fields_sent=payload,
         method=form.method,
+        posted=True,
     )
 
 

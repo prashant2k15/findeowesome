@@ -155,3 +155,21 @@ def test_timeouts_get_a_second_chance():
     assert not runner.is_permanent(runner.PageResult("error", detail="ReadTimeout: timed out"))
     assert runner.is_permanent(runner.PageResult("error", detail="ConnectError: [Errno 11001]"))
     assert runner.is_permanent(runner.PageResult("error", 404, detail="HTTP 404"))
+
+
+def test_backlinks_report_lists_only_your_sites(session, tmp_path):
+    import csv
+
+    from app.exporters.backlinks_report import export
+    from app.trackers.backlink_tracker import add_backlink
+
+    _site(session)
+    add_backlink(session, "https://s.example/www/mine.com", "https://mine.com/", project="instant:mine.com")
+    add_backlink(session, "https://old.example/", "https://someone-else.com/", project="old test")
+    session.commit()
+
+    rep = export(session, tmp_path)
+    rows = list(csv.DictReader(open(rep["report"], encoding="utf-8")))
+    assert [r["backlink_page"] for r in rows] == ["https://s.example/www/mine.com"]
+    assert rows[0]["method"] == "instant page" and rows[0]["your_site"] == "mine.com"
+    assert (tmp_path / "submission_attempts.csv").exists()

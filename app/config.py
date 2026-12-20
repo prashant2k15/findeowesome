@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     job_submit_hours: int = 6
     submitter_dry_run: bool = True
     submitter_batch_size: int = 25
+    submitter_scan_size: int = 300     # pages looked at per site to find usable forms
     submitter_user_agent: str = ""
     # blockers to attempt anyway, comma separated: captcha,email_verification,
     # login_required,paid. Empty = skip every blocked site (the safe default).
