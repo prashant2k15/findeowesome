@@ -14,8 +14,9 @@ Rules:
 from __future__ import annotations
 
 import json
-import time
 import logging
+import time
+from datetime import timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
@@ -34,6 +35,9 @@ from app.db.models import (
     IA_REDIRECT,
     IA_ROBOTS,
     LINK_LIVE,
+    LINK_MISSING,
+    LINK_UNREACHABLE,
+    Backlink,
     TPL_DEAD,
     TPL_NOLINK,
     TPL_UNTESTED,
@@ -305,3 +309,72 @@ def status(session: Session) -> dict:
         .group_by(TargetSite.domain)
     ).all()
     return {"templates": tpl, "attempts": att, "linked_per_site": dict(per_site)}
+
+
+def verify(session: Session, max_age_hours: float | None = None, workers: int | None = None) -> dict:
+    """Load every instant backlink page again; is the link still there?
+
+    The page is fetched at the exact URL it was found on (not the canonical
+    https form the tracker stores), and any link to the site counts, which is
+    how it was accepted in the first place. A page that answers but no longer
+    links is ``missing``; one that fails to load is ``unreachable``.
+    """
+    stmt = select(Backlink).where(Backlink.project.like("instant:%"))
+    if max_age_hours is not None:
+        cutoff = utcnow() - timedelta(hours=max_age_hours)
+        stmt = stmt.where((Backlink.last_checked.is_(None)) | (Backlink.last_checked < cutoff))
+    links = list(session.execute(stmt).scalars())
+    summary = {"checked": 0, "live": 0, "missing": 0, "unreachable": 0, "lost": 0}
+    if not links:
+        return summary
+
+    page_of: dict[int, str] = {}
+    for att in session.execute(
+        select(InstantAttempt).where(InstantAttempt.status == IA_LINKED,
+                                     InstantAttempt.backlink_id.in_([b.id for b in links]))
+    ).scalars():
+        page_of.setdefault(att.backlink_id, att.final_url or att.page_url)
+
+    throttle = DomainThrottle(settings.per_domain_delay)
+    timeout = httpx.Timeout(settings.instant_timeout, connect=min(8, settings.instant_timeout))
+    headers = {"User-Agent": settings.submitter_user_agent or BROWSER_UA,
+               "Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9"}
+    with httpx.Client(timeout=timeout, headers=headers, follow_redirects=True,
+                      max_redirects=5, verify=False) as client:
+
+        def one(link: Backlink):
+            page = page_of.get(link.id, link.source_url)
+            host = (urlsplit(page).hostname or "").lower()
+            lock = throttle.acquire(host)
+            try:
+                return link, check_page(client, page, link.target_domain)
+            finally:
+                throttle.release(host, lock)
+
+        with ThreadPoolExecutor(max_workers=workers or settings.checker_concurrency) as pool:
+            results = list(pool.map(one, links))
+
+    for link, res in results:
+        was_live = link.status == LINK_LIVE
+        link.last_checked = utcnow()
+        link.check_count = (link.check_count or 0) + 1
+        link.http_status = res.http_status
+        summary["checked"] += 1
+        if res.status == IA_LINKED:
+            link.status = LINK_LIVE
+            link.is_dofollow = res.dofollow
+            link.rel = (res.rel or None) and res.rel[:128]
+            link.anchor_found = res.anchor or link.anchor_found
+            link.lost_at = None
+            summary["live"] += 1
+        elif res.status == IA_ERROR:
+            link.status = LINK_UNREACHABLE
+            summary["unreachable"] += 1
+        else:
+            link.status = LINK_MISSING
+            summary["missing"] += 1
+            if was_live:
+                link.lost_at = utcnow()
+                summary["lost"] += 1
+    session.flush()
+    return summary

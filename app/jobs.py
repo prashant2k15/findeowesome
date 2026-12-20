@@ -313,12 +313,19 @@ def job_instant(session) -> tuple[int, int, str]:
     """Request template pages for every enabled site; keep only real links."""
     from app.instant.runner import run as run_instant
 
+    from app.instant.runner import verify as verify_instant
+
+    # links older than the tracker's recheck window are proven again first
+    rechecked = verify_instant(session, max_age_hours=settings.tracker_recheck_days * 24)
     summary = run_instant(session, limit=settings.instant_batch_size)
     attempted = summary.get("attempted", 0)
     linked = summary.get("linked", 0)
+    lost = f", {rechecked['lost']} lost on recheck" if rechecked.get("lost") else ""
     if not attempted:
-        return 0, 0, "nothing queued (every site has tried every live template)"
-    return attempted, linked, f"{linked} verified links ({summary.get('dofollow', 0)} dofollow) of {attempted} pages"
+        return rechecked["checked"], 0, f"nothing new queued; {rechecked['checked']} rechecked{lost}"
+    return attempted, linked, (
+        f"{linked} verified links ({summary.get('dofollow', 0)} dofollow) of {attempted} pages{lost}"
+    )
 
 
 def job_backlinks_report(session) -> tuple[int, int, str]:

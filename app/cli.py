@@ -746,6 +746,18 @@ def cmd_instant_run(
     console.print(summary)
 
 
+@instant_app.command("verify")
+def cmd_instant_verify(
+    max_age_hours: float = typer.Option(None, help="only links not checked for this long"),
+    workers: int = typer.Option(None),
+) -> None:
+    """Load every instant backlink page again and update live/missing."""
+    from app.instant.runner import verify
+
+    with session_scope() as s:
+        console.print(verify(s, max_age_hours=max_age_hours, workers=workers))
+
+
 @instant_app.command("status")
 def cmd_instant_status() -> None:
     """Templates by status, attempts by result, verified links per site."""

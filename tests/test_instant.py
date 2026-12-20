@@ -173,3 +173,22 @@ def test_backlinks_report_lists_only_your_sites(session, tmp_path):
     assert [r["backlink_page"] for r in rows] == ["https://s.example/www/mine.com"]
     assert rows[0]["method"] == "instant page" and rows[0]["your_site"] == "mine.com"
     assert (tmp_path / "submission_attempts.csv").exists()
+
+
+@respx.mock
+def test_verify_marks_a_vanished_link_missing(session):
+    site = _site(session)
+    session.add(LinkTemplate(template="http://flaky.example/www/{{DOMAIN}}", host="flaky.example"))
+    session.commit()
+    respx.get(url__regex=r".*/robots\.txt").mock(return_value=httpx.Response(404))
+    route = respx.get("http://flaky.example/www/mine.com")
+    route.mock(return_value=httpx.Response(200, text='<a href="http://mine.com/">mine</a>'))
+    runner.run(session, workers=1)
+    session.commit()
+
+    # same http:// page again (not the canonical https form), link now gone
+    route.mock(return_value=httpx.Response(200, text="<p>gone</p>"))
+    rep = runner.verify(session, workers=1)
+    session.commit()
+    link = session.execute(select(Backlink)).scalar_one()
+    assert rep["lost"] == 1 and link.status == "missing" and link.lost_at is not None

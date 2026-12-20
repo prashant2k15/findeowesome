@@ -82,6 +82,10 @@ def verify_batch(session: Session, limit: int | None = None) -> dict:
         session.execute(
             select(Backlink)
             .where(or_(Backlink.last_checked.is_(None), Backlink.last_checked < cutoff))
+            # instant-page links are re-verified by app.instant.runner.verify,
+            # which loads the real page URL (http or https) and accepts any
+            # link to the domain, the way the link was found
+            .where(or_(Backlink.project.is_(None), Backlink.project.notlike("instant:%")))
             .order_by(Backlink.last_checked.is_(None).desc(), Backlink.last_checked.asc())
             .limit(limit)
         ).scalars()
