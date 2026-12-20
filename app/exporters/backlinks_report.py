@@ -15,7 +15,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Backlink, Submission, TargetSite
+from app.db.models import Backlink, InstantAttempt, Submission, TargetSite
 
 REPORT_COLUMNS = [
     "your_site", "backlink_page", "backlink_domain", "links_to", "method",
@@ -46,6 +46,15 @@ def export(session: Session, out_dir: Path) -> dict:
 
     # only links to sites you registered: old test rows stay out of the report
     yours = set(sites.values())
+    # instant links: show the page exactly as it was loaded (http/www kept),
+    # not the canonical form used for de-duplication
+    real_page: dict[int, str] = {}
+    for bid, url in session.execute(
+        select(InstantAttempt.backlink_id, InstantAttempt.final_url)
+        .where(InstantAttempt.backlink_id.is_not(None), InstantAttempt.status == "linked")
+    ):
+        if url:
+            real_page.setdefault(bid, url)
     rows = []
     for b in session.execute(select(Backlink).order_by(Backlink.target_domain, Backlink.id)).scalars():
         if yours and b.target_domain not in yours:
@@ -53,7 +62,7 @@ def export(session: Session, out_dir: Path) -> dict:
         method, site = _method(b.project)
         rows.append({
             "your_site": site or b.target_domain,
-            "backlink_page": b.source_url,
+            "backlink_page": real_page.get(b.id, b.source_url),
             "backlink_domain": b.source_domain,
             "links_to": b.target_url,
             "method": method,
@@ -68,7 +77,8 @@ def export(session: Session, out_dir: Path) -> dict:
             "notes": b.notes or "",
         })
     report = out_dir / "backlinks_report.csv"
-    with report.open("w", newline="", encoding="utf-8") as f:
+    # utf-8-sig: Excel then shows non-English anchors correctly
+    with report.open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=REPORT_COLUMNS)
         w.writeheader()
         w.writerows(rows)
@@ -84,7 +94,7 @@ def export(session: Session, out_dir: Path) -> dict:
             "attempted_at": _iso(sub.attempted_at),
         })
     attempts_path = out_dir / "submission_attempts.csv"
-    with attempts_path.open("w", newline="", encoding="utf-8") as f:
+    with attempts_path.open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=ATTEMPT_COLUMNS)
         w.writeheader()
         w.writerows(attempts)
