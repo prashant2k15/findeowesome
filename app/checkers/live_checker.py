@@ -84,6 +84,7 @@ class RobotsCache:
         self.client = client
         self._cache: dict[str, urllib.robotparser.RobotFileParser | None] = {}
         self._guard = threading.Lock()
+        self._origin_locks: dict[str, threading.Lock] = {}
 
     def allowed(self, url: str) -> bool:
         if not settings.respect_robots_txt:
@@ -93,10 +94,18 @@ class RobotsCache:
         with self._guard:
             hit = origin in self._cache
             parser = self._cache.get(origin)
+            origin_lock = self._origin_locks.setdefault(origin, threading.Lock())
         if not hit:
-            parser = self._fetch(origin)
-            with self._guard:
-                self._cache[origin] = parser
+            # one fetch per origin: threads asking at the same moment wait for
+            # it instead of each paying a timeout on a dead host
+            with origin_lock:
+                with self._guard:
+                    hit = origin in self._cache
+                    parser = self._cache.get(origin)
+                if not hit:
+                    parser = self._fetch(origin)
+                    with self._guard:
+                        self._cache[origin] = parser
         if parser is None:
             return True  # no robots.txt / unreachable -> treat as allowed
         try:

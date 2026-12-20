@@ -206,6 +206,24 @@ def test_a_failing_host_is_left_for_a_later_run(session):
     assert session.execute(select(InstantAttempt)).first() is None
 
 
+@respx.mock
+def test_jobs_queued_behind_a_dead_host_do_not_each_time_out(session):
+    for i in range(8):
+        _site(session, f"https://s{i}.com/", f"s{i}.com")
+    session.add(LinkTemplate(template="https://down.example/www/{{DOMAIN}}", host="down.example",
+                             status=TPL_WORKS, links=5))
+    session.commit()
+    robots = respx.get("https://down.example/robots.txt").mock(
+        side_effect=httpx.ConnectError("refused"))
+    route = respx.get(url__regex=r"https://down\.example/www/.*").mock(
+        side_effect=httpx.ConnectError("refused"))
+
+    summary = runner.run(session, workers=8, sites_per_batch=8)
+    assert robots.call_count == 1                         # fetched once, not per thread
+    assert route.call_count == runner.HOST_DOWN_AFTER
+    assert summary["retry_later"] == 8
+
+
 def test_timeouts_get_a_second_chance():
     assert not runner.is_permanent(runner.PageResult("error", detail="ReadTimeout: timed out"))
     assert runner.is_permanent(runner.PageResult("error", detail="ConnectError: [Errno 11001]"))

@@ -283,10 +283,16 @@ def run(
                 return tpl_id, page, PageResult(IA_ROBOTS, detail="robots.txt disallows")
             lock = throttle.acquire(host)
             try:
-                with host_guard:      # re-check: it may have tripped while we waited
-                    tripped = host_slow.get(host, 0) >= HOST_SLOW_AFTER
-                res = (PageResult(IA_ERROR, detail="ReadTimeout: host failing in this run")
-                       if tripped else check_page(client, page, domain))
+                # re-check: the host may have tripped while this job waited
+                # for its turn (dozens of its pages can be queued behind it)
+                with host_guard:
+                    if host_down.get(host, 0) >= HOST_DOWN_AFTER:
+                        tripped = PageResult(IA_ERROR, detail="ConnectError: host down in this run")
+                    elif host_slow.get(host, 0) >= HOST_SLOW_AFTER:
+                        tripped = PageResult(IA_ERROR, detail="ReadTimeout: host failing in this run")
+                    else:
+                        tripped = None
+                res = tripped or check_page(client, page, domain)
             finally:
                 throttle.release(host, lock)
             if tripped:
@@ -294,7 +300,9 @@ def run(
             with host_guard:
                 if res.status == IA_ERROR and res.detail.startswith(("ConnectError", "ConnectTimeout")):
                     host_down[host] = host_down.get(host, 0) + 1
-                elif res.status == IA_ERROR and not is_permanent(res):
+                elif res.status == IA_ERROR:
+                    # timeouts, 5xx, 403 walls: a run of them means the host
+                    # is refusing us right now, whatever the page
                     host_slow[host] = host_slow.get(host, 0) + 1
                 else:
                     host_slow[host] = 0
