@@ -290,3 +290,40 @@ def job_submit_report(session) -> tuple[int, int, str]:
         f"({rep['reachable_pct']}%)\n<pre>{lines}</pre>"
     )
     return rep["total_attempts"], rep["reachable"], f"{rep['reachable_pct']}% accepted"
+
+
+def job_instant_sync(session) -> tuple[int, int, str]:
+    """Refresh the site-report URL templates from config/instant_sources.yaml."""
+    from app.instant.runner import sync_templates
+
+    path = settings.config_dir / "instant_sources.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+    sources = [s for s in ((data or {}).get("sources") or []) if isinstance(s, str)]
+    if not sources:
+        return 0, 0, "no instant template sources configured"
+    stats = sync_templates(session, sources)
+    if stats["sources_failed"] == len(sources):
+        raise RuntimeError(f"every instant template source failed: {stats}")
+    return stats["seen"], stats["added"], (
+        f"{stats['added']} new templates ({stats['rejected']} redirect/search rejected)"
+    )
+
+
+def job_instant(session) -> tuple[int, int, str]:
+    """Request template pages for every enabled site; keep only real links."""
+    from app.instant.runner import run as run_instant
+
+    summary = run_instant(session, limit=settings.instant_batch_size)
+    attempted = summary.get("attempted", 0)
+    linked = summary.get("linked", 0)
+    if not attempted:
+        return 0, 0, "nothing queued (every site has tried every live template)"
+    return attempted, linked, f"{linked} verified links ({summary.get('dofollow', 0)} dofollow) of {attempted} pages"
+
+
+def job_backlinks_report(session) -> tuple[int, int, str]:
+    """Rewrite exports/backlinks_report.csv and submission_attempts.csv."""
+    from app.exporters.backlinks_report import export
+
+    rep = export(session, settings.export_dir)
+    return rep["backlinks"], rep["live"], f"{rep['live']} live of {rep['backlinks']} tracked ({rep['dofollow_live']} dofollow)"

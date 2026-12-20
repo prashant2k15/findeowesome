@@ -14,8 +14,9 @@ Rules:
 from __future__ import annotations
 
 import json
+import time
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
 
@@ -47,6 +48,8 @@ from app.processors.url_cleaner import root_domain
 from app.trackers.backlink_tracker import add_backlink
 
 log = logging.getLogger(__name__)
+
+PAGE_DEADLINE_SECONDS = 30
 
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -143,9 +146,12 @@ def check_page(client: httpx.Client, url: str, site_domain: str) -> PageResult:
             if code >= 400:
                 return PageResult(IA_ERROR, code, final, detail=f"HTTP {code}")
             body = b""
+            # a server can drip bytes forever under the per-read timeout:
+            # cap the whole download too
+            deadline = time.monotonic() + PAGE_DEADLINE_SECONDS
             for chunk in resp.iter_bytes(32_768):
                 body += chunk
-                if len(body) >= MAX_BODY_BYTES * 3:
+                if len(body) >= MAX_BODY_BYTES * 3 or time.monotonic() > deadline:
                     break
     except Exception as exc:
         return PageResult(IA_ERROR, detail=f"{type(exc).__name__}: {exc}"[:200])
@@ -196,7 +202,9 @@ def run(
         "Accept": "text/html,application/xhtml+xml",
         "Accept-Language": "en-US,en;q=0.9",
     }
-    with httpx.Client(timeout=settings.request_timeout, headers=headers,
+    # dead report sites are common; a short connect timeout keeps the run moving
+    timeout = httpx.Timeout(settings.instant_timeout, connect=min(8, settings.instant_timeout))
+    with httpx.Client(timeout=timeout, headers=headers,
                       follow_redirects=True, max_redirects=5, verify=False) as client:
         robots = RobotsCache(client)
 
@@ -218,7 +226,15 @@ def run(
             jobs = [(t.id, t.template, expand(t.template, site.url), domain) for t in queue]
 
             with ThreadPoolExecutor(max_workers=workers or settings.checker_concurrency) as pool:
-                for tpl_id, page, res in pool.map(lambda j: work(*j), jobs):
+                # handle each page as soon as it answers: one slow host must
+                # not hold every other result (and the DB commit) hostage
+                futures = [pool.submit(work, *j) for j in jobs]
+                for fut in as_completed(futures):
+                    try:
+                        tpl_id, page, res = fut.result()
+                    except Exception as exc:  # never lose the run to one page
+                        log.warning("instant page crashed: %s", exc)
+                        continue
                     tpl = by_id[tpl_id]
                     att = InstantAttempt(
                         template_id=tpl_id, target_site_id=site.id, page_url=page[:2048],

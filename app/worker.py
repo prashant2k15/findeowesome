@@ -45,6 +45,9 @@ JOB_DEFS = [
     ("send_outreach", jobs.job_send_outreach, lambda s: IntervalTrigger(hours=2, jitter=600)),
     ("submit", jobs.job_submit, lambda s: IntervalTrigger(hours=s.job_submit_hours, jitter=600)),
     ("submit_report", jobs.job_submit_report, lambda s: CronTrigger(hour=10, minute=0)),
+    ("instant_sync", jobs.job_instant_sync, lambda s: CronTrigger(day_of_week="mon", hour=3, minute=0)),
+    ("instant", jobs.job_instant, lambda s: IntervalTrigger(hours=s.job_instant_hours, jitter=600)),
+    ("backlinks_report", jobs.job_backlinks_report, lambda s: IntervalTrigger(hours=6, jitter=300)),
     ("report", jobs.job_report, lambda s: CronTrigger(hour=settings.job_report_hour, minute=0)),
 ]
 

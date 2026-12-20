@@ -7,8 +7,11 @@ on:
 
 # Required repository secrets:
 #   VPS_HOST, VPS_USER, VPS_SSH_KEY  (and optionally VPS_PORT, VPS_PATH)
+# Until a VPS exists every push would fail this job, so it only runs when the
+# repository variable DEPLOY_ENABLED is "true" (Settings > Variables), or by hand.
 jobs:
   deploy:
+    if: ${{ vars.DEPLOY_ENABLED == 'true' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
       - name: ssh deploy

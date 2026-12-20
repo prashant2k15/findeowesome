@@ -359,6 +359,65 @@ To attempt blocked categories anyway, set `SUBMITTER_ALLOW_BLOCKERS=captcha`
 
 ---
 
+## Instant backlinks: pages that link back the moment they are requested
+
+Many public tools - site-info, whois, SEO-report and "website worth" pages -
+build a page for any domain the first time someone asks for it, and that page
+links to the domain. A **template** is one such URL with a placeholder, e.g.
+`https://stats.example/www/{{DOMAIN}}`.
+
+```bash
+blf instant sync                 # download template lists (config/instant_sources.yaml)
+blf instant run                  # every enabled site x every live template, once
+blf instant run --site-id 3      # one site only
+blf instant status               # templates by status, verified links per site
+```
+
+How it stays honest:
+
+- **Most public template lists are junk.** Open redirects (`/out.php?url=`) and
+  search pages (`?q=`) only bounce a visitor; they never hold a link. They are
+  rejected at sync time, before a request is made (about 45% of the default list).
+- **A link counts only when it is on the page.** Each page is loaded once and
+  read; only an `<a href>` pointing at your domain is stored. A template that
+  merely redirects to your site is recorded as `redirect`, not as a backlink.
+- Every verified link goes straight into the backlink tracker as `live`, with
+  its `rel` (dofollow / nofollow), and is re-verified on the tracker schedule.
+- **Templates learn.** One that yields no link on two sites is retired, so each
+  new site only spends requests on templates that are known to work.
+- GET only, robots.txt honoured, one request per host at a time, one attempt per
+  (template, site) pair ever, and a hard 30-second cap per page.
+
+Expect most of these links to be `nofollow` and low-authority: they help a new
+domain get crawled and discovered (Bing especially), they are not ranking power.
+
+## The report: where were backlinks built?
+
+```bash
+blf backlinks-report
+```
+
+writes two CSVs to `exports/`:
+
+| file | one row per | columns |
+|---|---|---|
+| `backlinks_report.csv` | tracked backlink (instant pages + accepted submissions) | your_site, backlink_page, backlink_domain, links_to, method, status, dofollow, rel, anchor, http_status, first_seen_live, last_checked |
+| `submission_attempts.csv` | form attempt, including skips | your_site, submit_page, status, detail, http_status, attempted_at |
+
+The worker rewrites both every 6 hours.
+
+## Network assignment planner (dry run)
+
+Plans which of your own sites link to which; it changes no website.
+See [`NETWORK_WORKFLOW.md`](NETWORK_WORKFLOW.md).
+
+```bash
+blf network clean imports/raw.csv imports/clean_domains.csv
+blf network plan --sources imports/source_sites.csv --targets imports/target_inventory.csv
+```
+
+---
+
 ## Outreach: for links that need a human, not a form
 
 Directory submissions scale; guest posts and resource-page links do not — they
@@ -499,15 +558,17 @@ app/
   trackers/     backlink_tracker.py    # are my placed links still live?
   outreach/     contact_finder.py  templates.py  mailer.py  campaign.py
   submitter/    form_detect.py  field_map.py  engine.py  runner.py
-  exporters/    csv_exporter.py
+  instant/      templates.py  runner.py       # site-report pages that link back
+  exporters/    csv_exporter.py  backlinks_report.py
   notify/       telegram.py
   db/           models.py  session.py  repo.py  migrate.py  # writes go through repo.py
   api/          main.py  templates/dashboard.html
   jobs.py  worker.py  cli.py  config.py
-config/         footprints.json  seed_sources.yaml
+config/         footprints.json  seed_sources.yaml  instant_sources.yaml
+                my_sites.example.yaml  network_assignment.yaml
                 outreach_templates.yaml  searxng/settings.yml
 scripts/        deploy.sh  restore.sh
-tests/          test_pipeline.py  test_modules.py
+tests/          test_pipeline.py  test_modules.py  test_submitter.py  test_instant.py ...
 ```
 
 ## Roadmap

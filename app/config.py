@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     # login_required,paid. Empty = skip every blocked site (the safe default).
     submitter_allow_blockers: str = ""
 
+    # instant backlinks (public site-report pages, GET only)
+    job_instant_hours: int = 12
+    instant_batch_size: int = 600      # templates per site per run
+    instant_timeout: int = 12          # seconds per read; connect capped at 8
+
     # outreach
     outreach_enabled: bool = False           # master switch for actually sending
     outreach_require_approval: bool = True   # drafts wait for approval by default
