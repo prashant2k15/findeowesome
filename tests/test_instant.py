@@ -133,3 +133,25 @@ def test_run_keeps_only_pages_that_link_and_learns(session):
     # second run: every pair is done, nothing is requested again
     again = runner.run(session, workers=2)
     assert again["attempted"] == 0
+
+
+@respx.mock
+def test_dead_host_is_retired_after_one_site(session):
+    _site(session)
+    _site(session, "https://second.com/", "second.com")
+    session.add(LinkTemplate(template="https://gone.example/www/{{DOMAIN}}", host="gone.example"))
+    session.commit()
+    respx.get(url__regex=r".*/robots\.txt").mock(return_value=httpx.Response(404))
+    route = respx.get(url__regex=r"https://gone\.example/www/.*").mock(return_value=httpx.Response(404))
+
+    runner.run(session, workers=1)
+    session.commit()
+    assert route.call_count == 1          # the second site never paid for it
+    tpl = session.execute(select(LinkTemplate)).scalar_one()
+    assert tpl.status == "dead"
+
+
+def test_timeouts_get_a_second_chance():
+    assert not runner.is_permanent(runner.PageResult("error", detail="ReadTimeout: timed out"))
+    assert runner.is_permanent(runner.PageResult("error", detail="ConnectError: [Errno 11001]"))
+    assert runner.is_permanent(runner.PageResult("error", 404, detail="HTTP 404"))

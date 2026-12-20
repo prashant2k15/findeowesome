@@ -40,6 +40,9 @@ TRIGGERABLE = {
     "submit": jobs.job_submit,
     "submit_report": jobs.job_submit_report,
     "report": jobs.job_report,
+    "instant_sync": jobs.job_instant_sync,
+    "instant": jobs.job_instant,
+    "backlinks_report": jobs.job_backlinks_report,
 }
 
 

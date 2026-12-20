@@ -166,6 +166,20 @@ def check_page(client: httpx.Client, url: str, site_domain: str) -> PageResult:
                       dofollow=found["dofollow"], anchor=found["anchor"])
 
 
+# A failure that will not change for the next site: retire the template at once
+# instead of paying for it again (timeouts and 5xx are given a second chance).
+PERMANENT_ERRORS = (
+    "ConnectError", "ConnectTimeout", "UnsupportedProtocol", "InvalidURL",
+    "TooManyRedirects", "HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404", "HTTP 410",
+)
+
+
+def is_permanent(res: PageResult) -> bool:
+    if res.status in (IA_ROBOTS, IA_REDIRECT):
+        return True
+    return res.status == IA_ERROR and res.detail.startswith(PERMANENT_ERRORS)
+
+
 # --- the run --------------------------------------------------------------
 def _queue(session: Session, site: TargetSite, limit: int | None) -> list[LinkTemplate]:
     done = select(InstantAttempt.template_id).where(InstantAttempt.target_site_id == site.id)
@@ -246,8 +260,7 @@ def run(
                     summary["attempted"] += 1
                     summary[res.status] = summary.get(res.status, 0) + 1
 
-                    if res.status != IA_ROBOTS:
-                        tpl.tries += 1
+                    tpl.tries += 1
                     tpl.last_tried = utcnow()
                     if res.status == IA_LINKED:
                         tpl.links += 1
@@ -268,8 +281,8 @@ def run(
                             link.check_count = (link.check_count or 0) + 1
                             session.flush()
                             att.backlink_id = link.id
-                    elif tpl.links == 0 and tpl.tries >= learn_after:
-                        tpl.status = TPL_DEAD if res.status in (IA_ERROR, IA_REDIRECT) else TPL_NOLINK
+                    elif tpl.links == 0 and (tpl.tries >= learn_after or is_permanent(res)):
+                        tpl.status = TPL_NOLINK if res.status == IA_NOLINK else TPL_DEAD
                     session.flush()
                     # commit in small chunks: progress survives an interruption,
                     # and SQLite's single writer lock is never held for long
