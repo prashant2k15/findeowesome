@@ -525,6 +525,29 @@ def test_a_directory_that_rejected_two_sites_gets_no_more_forms(session):
 
 
 @respx.mock
+def test_a_directory_that_starts_refusing_is_left_for_tomorrow(session):
+    _site(session)
+    _site2(session)
+    _site2(session, "three.com", "me@three.com")
+    fourth = _site2(session, "four.com", "me@four.com")
+    _opportunity(session, "https://ok.com/submit")
+    session.commit()
+    respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=SUBMIT_FORM))
+    post = respx.post("https://ok.com/add-listing.php").mock(side_effect=[
+        httpx.Response(200, text="Thank you for your submission"),
+        httpx.Response(405),
+        httpx.Response(405),
+        httpx.Response(200, text="Thank you for your submission"),
+    ])
+
+    summary = runner.run(session, limit=5, dry_run=False)
+    assert post.call_count == 3                 # accepted, refused, refused - then it waits
+    assert summary.get("deferred") == 1
+    # not given up on: it accepted a form, so the fourth site keeps the page queued
+    assert [o.url for o in runner.queue_for_site(session, fourth, 10)] == ["https://ok.com/submit"]
+
+
+@respx.mock
 def test_a_crash_after_the_post_never_sends_the_form_again(session, monkeypatch):
     _site(session)
     _opportunity(session, "https://ok.com/submit")

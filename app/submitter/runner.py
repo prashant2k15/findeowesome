@@ -327,15 +327,28 @@ def _drop_before_fetch(session: Session, queue, site, posted_hosts, directory_lo
 
 
 def _directory_load_today(session: Session) -> dict[str, int]:
-    """Forms sent to each directory in the last 24h, all sites together."""
+    """Forms sent to each directory in the last 24h, all sites together.
+
+    A directory whose last POST_FAIL_SITES forms today were all turned down
+    (typically a per-IP daily limit after a few accepted ones) counts as full
+    for the day: it gets tomorrow's forms, not more rejected ones today.
+    """
     since = utcnow() - timedelta(days=1)
     load: dict[str, int] = {}
-    for url in session.execute(
-        select(Submission.submit_url).where(Submission.attempts > 0, Submission.attempted_at >= since)
-    ).scalars():
+    recent: dict[str, list[str]] = {}
+    for url, status in session.execute(
+        select(Submission.submit_url, Submission.status)
+        .where(Submission.attempts > 0, Submission.attempted_at >= since)
+        .order_by(Submission.attempted_at)
+    ).all():
         if url:
             h = root_domain(host_of(url))
             load[h] = load.get(h, 0) + 1
+            recent.setdefault(h, []).append(status)
+    for h, statuses in recent.items():
+        tail = statuses[-POST_FAIL_SITES:]
+        if len(tail) == POST_FAIL_SITES and all(st == SUB_FAILED for st in tail):
+            load[h] = max(load[h], settings.submitter_per_directory_daily)
     return load
 
 
