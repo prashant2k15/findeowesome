@@ -432,3 +432,26 @@ def test_skipped_pages_do_not_use_up_the_budget(session):
     assert post.called
     assert summary.get(SUB_SUBMITTED) == 1
     assert summary.get(SUB_SKIPPED_CAPTCHA) == 2
+
+
+def test_rule_text_on_the_form_page_is_not_a_rejection():
+    form_page = "<html><body><p>Duplicate submissions are deleted.</p><form></form></body></html>"
+    reply = httpx.Response(200, text="<html><body><p>Duplicate submissions are deleted.</p>"
+                                     "<p>Thanks, your link is in the queue</p></body></html>")
+    status, detail = sub_engine.read_response(reply, before=form_page)
+    assert status == SUB_SUBMITTED, detail
+
+
+@respx.mock
+def test_one_listing_per_directory_per_site(session):
+    _site(session)
+    _opportunity(session, "https://dir.com/submit?c=1", score=0.9)
+    _opportunity(session, "https://dir.com/submit?c=2", score=0.8)
+    session.commit()
+    respx.get(url__regex=r"https://dir\.com/submit\?c=\d").mock(
+        return_value=httpx.Response(200, text=SUBMIT_FORM))
+    post = respx.post("https://dir.com/add-listing.php").mock(
+        return_value=httpx.Response(200, text="Thank you for your submission"))
+
+    runner.run(session, limit=5, dry_run=False, scan=10)
+    assert post.call_count == 1

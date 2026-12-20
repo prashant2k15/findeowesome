@@ -86,6 +86,11 @@ def verify_batch(session: Session, limit: int | None = None) -> dict:
             # which loads the real page URL (http or https) and accepts any
             # link to the domain, the way the link was found
             .where(or_(Backlink.project.is_(None), Backlink.project.notlike("instant:%")))
+            # an accepted submission has no known listing page until the
+            # listing finder sees it; checking the form page would only ever
+            # say "missing"
+            .where(or_(Backlink.project.is_(None), Backlink.project.notlike("submission:%"),
+                       Backlink.status != LINK_PENDING))
             .order_by(Backlink.last_checked.is_(None).desc(), Backlink.last_checked.asc())
             .limit(limit)
         ).scalars()

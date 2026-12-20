@@ -43,6 +43,7 @@ from app.db.models import (
 )
 from app.submitter import engine
 from app.submitter.field_map import SiteData
+from app.processors.url_cleaner import host_of, root_domain
 from app.trackers.backlink_tracker import add_backlink
 
 log = logging.getLogger(__name__)
@@ -77,7 +78,12 @@ def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Oppor
     # a captcha / JS-only form / paywall is the same for every one of your
     # sites, so a page another site already hit one on is not fetched again
     blocked_anywhere = select(Submission.opportunity_id).where(
-        Submission.status.in_(SITE_INDEPENDENT_SKIPS)
+        or_(
+            Submission.status.in_(SITE_INDEPENDENT_SKIPS),
+            # failed before anything was sent (no URL field, a required
+            # field we cannot fill, page gone): the same for every site
+            (Submission.status == SUB_FAILED) & (Submission.attempts == 0),
+        )
     )
     previewed = select(Submission.opportunity_id).where(
         Submission.target_site_id == site.id,
@@ -165,7 +171,13 @@ def run(
             # time (a fresh GET right before each POST keeps CSRF tokens valid),
             # and stop once `budget` forms have really been sent.
             sent = 0
+            # one listing per directory per site, however many of its pages
+            # (category URLs, duplicates in the lists) are in the queue
+            posted_hosts = _posted_hosts(session, site.id)
             for opp, target, preview in previews:
+                host = root_domain(host_of(target))
+                if not dry_run and preview.status == engine.SUB_PENDING_DRY and host in posted_hosts:
+                    continue
                 if dry_run and summary.get("dry_run", 0) >= budget:
                     break
                 if not dry_run and sent >= budget:
@@ -178,6 +190,8 @@ def run(
                 status = SUB_PENDING if result.status == engine.SUB_PENDING_DRY else result.status
                 record = _record(session, opp, site, target, result, status)
                 sent += int(result.posted)
+                if result.posted:
+                    posted_hosts.add(host)
 
                 key = "dry_run" if status == SUB_PENDING else status
                 summary[key] = summary.get(key, 0) + 1
@@ -203,6 +217,16 @@ def run(
             session.commit()
 
     return summary
+
+
+def _posted_hosts(session: Session, site_id: int) -> set[str]:
+    """Directories this site has already sent a form to."""
+    urls = session.execute(
+        select(Submission.submit_url).where(
+            Submission.target_site_id == site_id, Submission.attempts > 0
+        )
+    ).scalars()
+    return {root_domain(host_of(u)) for u in urls if u}
 
 
 def _preview_all(client, queue, data: SiteData, allow) -> list:

@@ -177,7 +177,7 @@ def submit_one(
             posted=True,   # it may have reached the site: never resend
         )
 
-    status, detail = read_response(resp)
+    status, detail = read_response(resp, before=page.text)
     return SubmitResult(
         status,
         http_status=resp.status_code,
@@ -193,18 +193,25 @@ def submit_one(
 SUB_PENDING_DRY = "dry_run"
 
 
-def read_response(resp: httpx.Response) -> tuple[str, str]:
-    """Decide what the site actually did with the submission."""
+def read_response(resp: httpx.Response, before: str | None = None) -> tuple[str, str]:
+    """Decide what the site actually did with the submission.
+
+    ``before`` is the form page as first loaded. Directory pages print their
+    rules ("duplicate submissions are deleted", "adult sites not accepted"),
+    so a phrase that was already on the form page is a rule, not a verdict,
+    and is ignored.
+    """
     if resp.status_code >= 400:
         return SUB_FAILED, f"HTTP {resp.status_code}"
 
     text = _visible_text(resp.text).lower()
+    already = _visible_text(before).lower() if before else ""
 
     for phrase in SUCCESS_TEXT:
-        if phrase in text:
+        if phrase in text and phrase not in already:
             return SUB_SUBMITTED, f"accepted: '{phrase}'"
     for phrase in FAILURE_TEXT:
-        if phrase in text:
+        if phrase in text and phrase not in already:
             return SUB_FAILED, f"rejected: '{phrase}'"
 
     # No wording either way. Most directory scripts redirect to a thank-you

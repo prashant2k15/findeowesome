@@ -334,3 +334,16 @@ def job_backlinks_report(session) -> tuple[int, int, str]:
 
     rep = export(session, settings.export_dir)
     return rep["backlinks"], rep["live"], f"{rep['live']} live of {rep['backlinks']} tracked ({rep['dofollow_live']} dofollow)"
+
+
+def job_find_listings(session) -> tuple[int, int, str]:
+    """Search each directory that accepted a submission for the live listing."""
+    from app.trackers.listing_finder import check_submissions
+
+    rep = check_submissions(session)
+    if not rep["checked"]:
+        return 0, 0, "no accepted submissions waiting for approval"
+    return rep["checked"], rep["found"], (
+        f"{rep['found']} listings found, {rep['still_pending']} awaiting approval, "
+        f"{rep['expired']} not approved"
+    )

@@ -57,7 +57,8 @@ def export(session: Session, out_dir: Path) -> dict:
             "backlink_domain": b.source_domain,
             "links_to": b.target_url,
             "method": method,
-            "status": b.status,
+            "status": ("awaiting approval" if method == "form submission" and b.status == "pending"
+                       else b.status),
             "dofollow": "" if b.is_dofollow is None else ("yes" if b.is_dofollow else "no"),
             "rel": b.rel or "",
             "anchor": b.anchor_found or "",
@@ -89,11 +90,13 @@ def export(session: Session, out_dir: Path) -> dict:
         w.writerows(attempts)
 
     live = sum(1 for r in rows if r["status"] == "live")
+    awaiting = sum(1 for r in rows if r["status"] == "awaiting approval")
     return {
         "report": str(report),
         "attempts": str(attempts_path),
         "backlinks": len(rows),
         "live": live,
         "dofollow_live": sum(1 for r in rows if r["status"] == "live" and r["dofollow"] == "yes"),
+        "awaiting_approval": awaiting,
         "submission_attempts": len(attempts),
     }

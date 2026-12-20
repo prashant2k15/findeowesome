@@ -43,6 +43,7 @@ TRIGGERABLE = {
     "instant_sync": jobs.job_instant_sync,
     "instant": jobs.job_instant,
     "backlinks_report": jobs.job_backlinks_report,
+    "find_listings": jobs.job_find_listings,
 }
 
 

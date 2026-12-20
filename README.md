@@ -47,6 +47,9 @@ honours `robots.txt` and per-domain rate limits while crawling.
 | **Dashboard + API** | Live counters, worker health, one-click job triggers, JSON API, CSV downloads |
 | **Authority filtering** | Open PageRank (free) or DataForSEO enrichment, so you sort by whether a domain is worth the effort, not just whether a form exists |
 | **Link monitoring** | Every link you place is re-verified: still there? still dofollow? Telegram alert the moment one disappears |
+| **Instant backlinks** | Public site-report pages that link to any domain on request - filtered from 4,600 public templates, each link proven on the page and re-verified |
+| **Auto-submission, with judgement** | Fills real web-directory forms; refuses captchas, sign-ups, newsletters, blog comments and off-topic niche directories |
+| **One report CSV** | `exports/backlinks_report.csv`: every backlink per site, where it is, dofollow or not, live or lost |
 | **Outreach with a handbrake** | Finds contacts, drafts personalised mails, then waits for your approval - five independent gates before anything sends |
 | **No silent failure** | A search backend that stops answering fails the job and alerts, instead of leaving green jobs and a database that quietly stopped growing |
 | **One-command preflight** | `blf doctor` live-probes every dependency and tells you exactly which one is broken |

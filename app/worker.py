@@ -48,6 +48,7 @@ JOB_DEFS = [
     ("instant_sync", jobs.job_instant_sync, lambda s: CronTrigger(day_of_week="mon", hour=3, minute=0)),
     ("instant", jobs.job_instant, lambda s: IntervalTrigger(hours=s.job_instant_hours, jitter=600)),
     ("backlinks_report", jobs.job_backlinks_report, lambda s: IntervalTrigger(hours=6, jitter=300)),
+    ("find_listings", jobs.job_find_listings, lambda s: IntervalTrigger(hours=24, jitter=900)),
     ("report", jobs.job_report, lambda s: CronTrigger(hour=settings.job_report_hour, minute=0)),
 ]
 

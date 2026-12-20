@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     submitter_offtopic: str = ""
     # only list on pages that call themselves a general directory / add-url page
     submitter_require_general: bool = True
+    # an accepted submission not found in the directory after this many days
+    # is reported as not approved
+    submission_approval_days: int = 45
     submitter_user_agent: str = ""
     # blockers to attempt anyway, comma separated: captcha,email_verification,
     # login_required,paid. Empty = skip every blocked site (the safe default).

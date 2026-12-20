@@ -768,6 +768,15 @@ def cmd_instant_status() -> None:
         console.print(status(s))
 
 
+@link_app.command("find-listings")
+def cmd_link_find_listings(limit: int = typer.Option(None)) -> None:
+    """Search directories that accepted a submission for the published listing."""
+    from app.trackers.listing_finder import check_submissions
+
+    with session_scope() as s:
+        console.print(check_submissions(s, limit=limit))
+
+
 @app.command("backlinks-report")
 def cmd_backlinks_report() -> None:
     """Write exports/backlinks_report.csv and exports/submission_attempts.csv."""
