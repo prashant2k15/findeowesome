@@ -24,7 +24,7 @@ function Invoke-Step([string]$name, [string[]]$cliArgs) {
 
 if ((Get-Date).DayOfWeek -eq 'Monday') { Invoke-Step 'instant sync' @('instant', 'sync') }
 Invoke-Step 'instant verify' @('instant', 'verify', '--max-age-hours', '168')
-Invoke-Step 'instant run' @('instant', 'run', '--workers', '150', '--batch', '25')
+Invoke-Step 'instant run' @('instant', 'run', '--workers', '150', '--batch', '50')
 Invoke-Step 'submit' @('submit', 'run', '--live', '--limit', '30')
 Invoke-Step 'find listings' @('link', 'find-listings')
 
