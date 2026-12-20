@@ -534,3 +534,29 @@ def test_other_pages_of_a_directory_already_posted_to_are_recorded_once(session)
     assert get.call_count == calls                        # nothing left to fetch
     statuses = sorted(s.status for s in session.execute(select(Submission)).scalars())
     assert statuses == ["skipped_duplicate", SUB_SUBMITTED]
+
+
+@respx.mock
+def test_sites_with_directories_off_are_never_submitted(session):
+    site = _site(session)
+    site.directories = False
+    _opportunity(session, "https://ok.com/submit")
+    session.commit()
+    get = respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=SUBMIT_FORM))
+    summary = runner.run(session, limit=5, dry_run=False)
+    assert summary["attempted"] == 0 and not get.called
+
+
+@respx.mock
+def test_one_directory_gets_at_most_its_daily_share_across_sites(session, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "submitter_per_directory_daily", 1)
+    _site(session)
+    _site2(session)
+    _opportunity(session, "https://ok.com/submit")
+    session.commit()
+    respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=SUBMIT_FORM))
+    post = respx.post("https://ok.com/add-listing.php").mock(
+        return_value=httpx.Response(200, text="Thank you for your submission"))
+    summary = runner.run(session, limit=5, dry_run=False)
+    assert post.call_count == 1 and summary.get("deferred") == 1

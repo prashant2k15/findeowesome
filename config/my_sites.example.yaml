@@ -26,3 +26,6 @@ sites:
     username: exampletools
     password: ""
     daily_limit: 30
+    # false = instant backlinks only, never sent to directories. Use it for
+    # every variant of a product except the one main site.
+    directories: true

@@ -20,6 +20,9 @@ ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "page_rank": "FLOAT",
         "metrics_at": "TIMESTAMP",
     },
+    "target_sites": {
+        "directories": "BOOLEAN DEFAULT TRUE NOT NULL",
+    },
 }
 
 

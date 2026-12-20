@@ -330,6 +330,11 @@ class TargetSite(Base):
     password: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    # Directory submission is opt-out per site. Variants of one product (typo
+    # domains, regional copies) should list ONE of them: a directory that
+    # receives thirty near-identical listings deletes all thirty. Instant
+    # backlinks ignore this flag.
+    directories: Mapped[bool] = mapped_column(Boolean, default=True)
     daily_limit: Mapped[int] = mapped_column(Integer, default=30)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

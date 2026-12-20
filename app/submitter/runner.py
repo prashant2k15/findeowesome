@@ -151,7 +151,7 @@ def run(
     limit = limit or settings.submitter_batch_size
     dry_run = settings.submitter_dry_run if dry_run is None else dry_run
 
-    stmt = select(TargetSite).where(TargetSite.enabled.is_(True))
+    stmt = select(TargetSite).where(TargetSite.enabled.is_(True), TargetSite.directories.is_(True))
     if site_id:
         stmt = stmt.where(TargetSite.id == site_id)
     sites = list(session.execute(stmt).scalars())
@@ -192,6 +192,7 @@ def run(
             # one listing per directory per site, however many of its pages
             # (category URLs, duplicates in the lists) are in the queue
             posted_hosts = _posted_hosts(session, site.id)
+            directory_load = _directory_load_today(session)
             for opp, target, preview in previews:
                 if dry_run and previewed_ok >= budget:
                     break
@@ -199,6 +200,12 @@ def run(
                     break
                 host = root_domain(host_of(target))
 
+                if (not dry_run and preview.status == engine.SUB_PENDING_DRY
+                        and directory_load.get(host, 0) >= settings.submitter_per_directory_daily):
+                    # this directory has had its share today; leave the pair
+                    # untouched so a later run picks it up
+                    summary["deferred"] = summary.get("deferred", 0) + 1
+                    continue
                 if not dry_run and preview.status == engine.SUB_PENDING_DRY and host in posted_hosts:
                     result = engine.SubmitResult(
                         SUB_SKIPPED_DUPLICATE,
@@ -225,6 +232,7 @@ def run(
                 previewed_ok += int(status == SUB_PENDING)
                 if result.posted:
                     posted_hosts.add(host)
+                    directory_load[host] = directory_load.get(host, 0) + 1
 
                 key = "dry_run" if status == SUB_PENDING else status
                 summary[key] = summary.get(key, 0) + 1
@@ -251,6 +259,19 @@ def run(
                 session.commit()
 
     return summary
+
+
+def _directory_load_today(session: Session) -> dict[str, int]:
+    """Forms sent to each directory in the last 24h, all sites together."""
+    since = utcnow() - timedelta(days=1)
+    load: dict[str, int] = {}
+    for url in session.execute(
+        select(Submission.submit_url).where(Submission.attempts > 0, Submission.attempted_at >= since)
+    ).scalars():
+        if url:
+            h = root_domain(host_of(url))
+            load[h] = load.get(h, 0) + 1
+    return load
 
 
 def _posted_hosts(session: Session, site_id: int) -> set[str]:

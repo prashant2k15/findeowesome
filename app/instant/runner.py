@@ -240,6 +240,7 @@ def run(
     workers: int | None = None,
     learn_after: int = 2,
     commit_every: int = 25,
+    sites_per_batch: int = 1,
 ) -> dict:
     stmt = select(TargetSite).where(TargetSite.enabled.is_(True))
     if site_id:
@@ -284,24 +285,40 @@ def run(
                     host_down[host] = host_down.get(host, 0) + 1
             return tpl_id, page, res
 
-        for site in sites:
-            domain = site_root(site.url)
-            queue = _queue(session, site, limit)
-            log.info("instant: %s - %d templates to try", site.domain, len(queue))
-            by_id = {t.id: t for t in queue}
-            jobs = [(t.id, t.template, expand(t.template, site.url), domain) for t in queue]
+        # Several sites share one pool: the per-host throttle still keeps one
+        # request per host in flight, but a slow host no longer makes every
+        # other host wait for each single site to finish.
+        batch = max(1, sites_per_batch)
+        for start in range(0, len(sites), batch):
+            chunk = sites[start:start + batch]
+            jobs, tpls, site_of = [], {}, {}
+            for site in chunk:
+                domain = site_root(site.url)
+                queue = _queue(session, site, limit)
+                for t in queue:
+                    tpls[t.id] = t
+                    jobs.append((site.id, t.id, t.template, expand(t.template, site.url), domain))
+                site_of[site.id] = site
+            log.info("instant: sites %d-%d of %d - %d pages to try",
+                     start + 1, start + len(chunk), len(sites), len(jobs))
 
             with ThreadPoolExecutor(max_workers=workers or settings.checker_concurrency) as pool:
                 # handle each page as soon as it answers: one slow host must
                 # not hold every other result (and the DB commit) hostage
-                futures = [pool.submit(work, *j) for j in jobs]
+                futures = {pool.submit(work, *j[1:]): j[0] for j in jobs}
                 for fut in as_completed(futures):
+                    site = site_of[futures[fut]]
                     try:
                         tpl_id, page, res = fut.result()
                     except Exception as exc:  # never lose the run to one page
                         log.warning("instant page crashed: %s", exc)
                         continue
-                    tpl = by_id[tpl_id]
+                    tpl = tpls[tpl_id]
+                    if res.status == IA_ERROR and tpl.links > 0:
+                        # a template that is known to work just failed: do not
+                        # burn this pair, a later run tries it again
+                        summary["retry_later"] = summary.get("retry_later", 0) + 1
+                        continue
                     att = InstantAttempt(
                         template_id=tpl_id, target_site_id=site.id, page_url=page[:2048],
                         final_url=(res.final_url or "")[:2048] or None, status=res.status,
@@ -341,7 +358,7 @@ def run(
                     if summary["attempted"] % commit_every == 0:
                         session.commit()
             session.commit()
-            log.info("instant: %s done", site.domain)
+            log.info("instant: sites %d-%d done", start + 1, start + len(chunk))
     return summary
 
 

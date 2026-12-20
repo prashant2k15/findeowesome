@@ -581,7 +581,7 @@ def cmd_site_import(path: str = typer.Argument(..., help="YAML file, see config/
             for f in (
                 "title", "description_short", "description_long", "keywords", "category",
                 "owner_name", "email", "company", "phone", "city", "country",
-                "username", "password", "daily_limit",
+                "username", "password", "daily_limit", "directories", "enabled",
             ):
                 if e.get(f) is not None:
                     setattr(site, f, e[f])
@@ -738,12 +738,14 @@ def cmd_instant_run(
     limit: int = typer.Option(None, help="max templates per site this run"),
     workers: int = typer.Option(None, help="parallel requests (different hosts)"),
     learn_after: int = typer.Option(2, help="retire a template after N sites with no link"),
+    batch: int = typer.Option(1, help="sites worked together in one pool (big portfolios: 20+)"),
 ) -> None:
     """Request every template page for your sites and keep the ones that link back."""
     from app.instant.runner import run
 
     with session_scope() as s:
-        summary = run(s, site_id=site_id, limit=limit, workers=workers, learn_after=learn_after)
+        summary = run(s, site_id=site_id, limit=limit, workers=workers,
+                      learn_after=learn_after, sites_per_batch=batch)
     console.print(summary)
 
 

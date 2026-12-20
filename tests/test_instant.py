@@ -151,6 +151,44 @@ def test_dead_host_is_retired_after_one_site(session):
     assert tpl.status == "dead"
 
 
+@respx.mock
+def test_batch_of_sites_shares_one_pool(session):
+    for i in range(5):
+        _site(session, f"https://s{i}.com/", f"s{i}.com")
+    session.add(LinkTemplate(template="https://good.example/www/{{DOMAIN}}", host="good.example"))
+    session.commit()
+    respx.get(url__regex=r".*/robots\.txt").mock(return_value=httpx.Response(404))
+    for i in range(5):
+        respx.get(f"https://good.example/www/s{i}.com").mock(
+            return_value=httpx.Response(200, text=f'<a href="https://s{i}.com/">s{i}</a>'))
+
+    summary = runner.run(session, workers=4, sites_per_batch=3)
+    session.commit()
+    assert summary["linked"] == 5
+    projects = {l.project for l in session.execute(select(Backlink)).scalars()}
+    assert projects == {f"instant:s{i}.com" for i in range(5)}
+
+
+@respx.mock
+def test_working_template_error_is_retried_later(session):
+    _site(session)
+    session.add(LinkTemplate(template="https://good.example/www/{{DOMAIN}}", host="good.example",
+                             status=TPL_WORKS, links=3))
+    session.commit()
+    respx.get(url__regex=r".*/robots\.txt").mock(return_value=httpx.Response(404))
+    route = respx.get("https://good.example/www/mine.com")
+    route.mock(return_value=httpx.Response(503))
+
+    first = runner.run(session, workers=1)
+    session.commit()
+    assert first.get("retry_later") == 1
+    assert session.execute(select(InstantAttempt)).first() is None
+
+    route.mock(return_value=httpx.Response(200, text='<a href="https://mine.com/">m</a>'))
+    second = runner.run(session, workers=1)
+    assert second["linked"] == 1
+
+
 def test_timeouts_get_a_second_chance():
     assert not runner.is_permanent(runner.PageResult("error", detail="ReadTimeout: timed out"))
     assert runner.is_permanent(runner.PageResult("error", detail="ConnectError: [Errno 11001]"))

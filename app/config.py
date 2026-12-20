@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     submitter_dry_run: bool = True
     submitter_batch_size: int = 25
     submitter_scan_size: int = 300     # pages looked at per site to find usable forms
+    # forms sent to ONE directory per 24h across all your sites: many sites
+    # arriving at once at the same directory looks like (and is treated as) spam
+    submitter_per_directory_daily: int = 10
     # regex of niches your sites do not belong in (empty = built-in default)
     submitter_offtopic: str = ""
     # only list on pages that call themselves a general directory / add-url page
