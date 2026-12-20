@@ -617,6 +617,7 @@ def cmd_submit_run(
     limit: int = typer.Option(None, help="max submissions this run"),
     live: bool = typer.Option(False, "--live", help="actually POST (default is dry run)"),
     site_id: int = typer.Option(None, "--site-id", help="only this target site"),
+    scan: int = typer.Option(None, help="pages to look at per site (default SUBMITTER_SCAN_SIZE)"),
 ) -> None:
     """Work the submission queue. Dry run unless you pass --live."""
     from app.submitter.runner import run
@@ -624,7 +625,7 @@ def cmd_submit_run(
     if live:
         console.print("[yellow]LIVE MODE - forms will actually be submitted[/yellow]")
     with session_scope() as s:
-        summary = run(s, limit=limit, dry_run=not live, site_id=site_id)
+        summary = run(s, limit=limit, dry_run=not live, site_id=site_id, scan=scan)
     console.print(summary)
 
 

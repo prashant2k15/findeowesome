@@ -28,6 +28,7 @@ from app.db.models import (
     SUB_SKIPPED_PAID,
     SUB_SUBMITTED,
 )
+from app.submitter import fit
 from app.submitter.field_map import SiteData, build_payload
 from app.submitter.form_detect import (
     BLOCK_CAPTCHA,
@@ -137,6 +138,16 @@ def submit_one(
             SUB_FAILED,
             http_status=page.status_code,
             detail="form has no field that accepts a website URL",
+            fields_sent=payload,
+            method=form.method,
+        )
+
+    unfit = fit.rejection(form, payload, page.text, str(page.url))
+    if unfit:
+        return SubmitResult(
+            SUB_NO_FORM,
+            http_status=page.status_code,
+            detail=unfit,
             fields_sent=payload,
             method=form.method,
         )

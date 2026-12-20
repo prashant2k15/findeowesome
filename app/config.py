@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     submitter_dry_run: bool = True
     submitter_batch_size: int = 25
     submitter_scan_size: int = 300     # pages looked at per site to find usable forms
+    # regex of niches your sites do not belong in (empty = built-in default)
+    submitter_offtopic: str = ""
+    # only list on pages that call themselves a general directory / add-url page
+    submitter_require_general: bool = True
     submitter_user_agent: str = ""
     # blockers to attempt anyway, comma separated: captcha,email_verification,
     # login_required,paid. Empty = skip every blocked site (the safe default).
