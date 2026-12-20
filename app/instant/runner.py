@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from datetime import timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -54,6 +55,7 @@ from app.trackers.backlink_tracker import add_backlink
 log = logging.getLogger(__name__)
 
 PAGE_DEADLINE_SECONDS = 30
+HOST_DOWN_AFTER = 2
 
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -259,15 +261,28 @@ def run(
                       follow_redirects=True, max_redirects=5, verify=False) as client:
         robots = RobotsCache(client)
 
+        # host-level circuit breaker: public lists carry dozens of spellings
+        # of the same site; once a host has refused connections twice in this
+        # run, its remaining templates are not each made to wait for a timeout
+        host_down: dict[str, int] = {}
+        host_guard = threading.Lock()
+
         def work(tpl_id: int, template: str, page: str, domain: str):
+            host = (urlsplit(page).hostname or "").lower()
+            with host_guard:
+                if host_down.get(host, 0) >= HOST_DOWN_AFTER:
+                    return tpl_id, page, PageResult(IA_ERROR, detail="ConnectError: host down in this run")
             if not robots.allowed(page):
                 return tpl_id, page, PageResult(IA_ROBOTS, detail="robots.txt disallows")
-            host = (urlsplit(page).hostname or "").lower()
             lock = throttle.acquire(host)
             try:
-                return tpl_id, page, check_page(client, page, domain)
+                res = check_page(client, page, domain)
             finally:
                 throttle.release(host, lock)
+            if res.status == IA_ERROR and res.detail.startswith(("ConnectError", "ConnectTimeout")):
+                with host_guard:
+                    host_down[host] = host_down.get(host, 0) + 1
+            return tpl_id, page, res
 
         for site in sites:
             domain = site_root(site.url)
