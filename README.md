@@ -354,9 +354,20 @@ something failed on a bug or on policy:
 | `skipped_login` / `skipped_paid` | account required first, or it costs money |
 | `no_form` | JavaScript-rendered signup, no plain form to post |
 | `failed` | posted and rejected, or a required field could not be filled |
+| `posting` | claimed right before the POST; if it stays, the process died mid-send - it is never resent |
+| `skipped_duplicate` | this site already has a listing request at the same directory |
 
 To attempt blocked categories anyway, set `SUBMITTER_ALLOW_BLOCKERS=captcha`
 (only useful once a solver is wired in).
+
+### After "awaiting approval": finding the listing
+
+An accepted form is a claim, not a link. `blf link find-listings` (daily in the
+worker) searches each directory that accepted a submission - its own search
+form first, then the URLs common directory scripts use - for a real link to
+your site. Found: the backlink becomes `live` with the listing page as its
+source. Not found within `SUBMISSION_APPROVAL_DAYS` (45): `missing`, i.e. not
+approved. The report shows the ones in between as `awaiting approval`.
 
 ### What it does and does not do
 
