@@ -239,7 +239,7 @@ def run(
     limit: int | None = None,
     workers: int | None = None,
     learn_after: int = 2,
-    commit_every: int = 25,
+    commit_every: int = 1,
     sites_per_batch: int = 1,
 ) -> dict:
     stmt = select(TargetSite).where(TargetSite.enabled.is_(True))
@@ -353,8 +353,9 @@ def run(
                     elif tpl.links == 0 and (tpl.tries >= learn_after or is_permanent(res)):
                         tpl.status = TPL_NOLINK if res.status == IA_NOLINK else TPL_DEAD
                     session.flush()
-                    # commit in small chunks: progress survives an interruption,
-                    # and SQLite's single writer lock is never held for long
+                    # commit per result by default: SQLite has one writer, and
+                    # results can be minutes apart at the slow tail of a batch,
+                    # so a lock held "until 25 results" starves other jobs
                     if summary["attempted"] % commit_every == 0:
                         session.commit()
             session.commit()
