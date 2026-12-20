@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from urllib.parse import urlsplit
 
-from sqlalchemy import and_, func, not_, or_, select
+from sqlalchemy import and_, case, func, not_, or_, select
 from sqlalchemy.orm import Session
 
 from app.checkers.live_checker import DomainThrottle
@@ -67,6 +67,10 @@ TERMINAL = (
 )
 
 
+# sites whose sent forms a directory must reject (with none accepted) before
+# it stops getting forms for your other sites
+POST_FAIL_SITES = 2
+
 # words in a missing-field name that a site record might be able to fill
 SITE_DATA_HINTS = ("mail", "owner", "contact", "pass", "user", "login", "phone", "tel",
                    "mobile", "company", "business", "organi", "city", "town", "address",
@@ -114,6 +118,18 @@ def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Oppor
                  not_(or_(*[Submission.detail.ilike(f"%{h}%") for h in SITE_DATA_HINTS]))),
         )
     )
+    # a directory that turned down the forms of POST_FAIL_SITES of your sites
+    # and accepted none is not sent the rest: each further POST is just
+    # another rejected form in its logs
+    refused_everyone = (
+        select(Submission.opportunity_id)
+        .where(Submission.attempts > 0)
+        .group_by(Submission.opportunity_id)
+        .having(
+            func.sum(case((Submission.status == SUB_FAILED, 1), else_=0)) >= POST_FAIL_SITES,
+            func.sum(case((Submission.status.in_([SUB_SUBMITTED, SUB_POSTING]), 1), else_=0)) == 0,
+        )
+    )
     previewed = select(Submission.opportunity_id).where(
         Submission.target_site_id == site.id,
         Submission.status == SUB_PENDING,
@@ -125,6 +141,7 @@ def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Oppor
             Opportunity.kind.in_(SUBMITTABLE_KINDS),
             Opportunity.id.notin_(done),
             Opportunity.id.notin_(blocked_anywhere),
+            Opportunity.id.notin_(refused_everyone),
         )
         # forms a dry run already proved usable go first, then by score
         .order_by(

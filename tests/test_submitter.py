@@ -509,6 +509,22 @@ def test_a_field_no_site_can_fill_blocks_the_page_for_every_site(session):
 
 
 @respx.mock
+def test_a_directory_that_rejected_two_sites_gets_no_more_forms(session):
+    _site(session)
+    _site2(session)
+    third = _site2(session, "three.com", "me@three.com")
+    _opportunity(session, "https://ok.com/submit")
+    session.commit()
+    respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=SUBMIT_FORM))
+    post = respx.post("https://ok.com/add-listing.php").mock(
+        return_value=httpx.Response(405))
+
+    runner.run(session, limit=5, dry_run=False)
+    assert post.call_count == 2                       # the third site is spared
+    assert runner.queue_for_site(session, third, 10) == []
+
+
+@respx.mock
 def test_a_crash_after_the_post_never_sends_the_form_again(session, monkeypatch):
     _site(session)
     _opportunity(session, "https://ok.com/submit")
