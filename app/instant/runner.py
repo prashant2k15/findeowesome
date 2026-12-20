@@ -231,9 +231,16 @@ def _queue(session: Session, site: TargetSite, limit: int | None) -> list[LinkTe
         # proven templates first, then untested
         .order_by((LinkTemplate.status == TPL_WORKS).desc(), LinkTemplate.links.desc(), LinkTemplate.id)
     )
-    if limit:
-        stmt = stmt.limit(limit)
-    return list(session.execute(stmt).scalars())
+    # One link per report site is the link: the other spellings of its URL
+    # (http/https, www, ?url=x vs ?url=http://x) are the same page.
+    linked = set(session.execute(
+        select(LinkTemplate.host)
+        .join(InstantAttempt, InstantAttempt.template_id == LinkTemplate.id)
+        .where(InstantAttempt.target_site_id == site.id, InstantAttempt.status == IA_LINKED)
+    ).scalars())
+    linked_roots = {root_domain(h) for h in linked if h}
+    queue = [t for t in session.execute(stmt).scalars() if root_domain(t.host or "") not in linked_roots]
+    return queue[:limit] if limit else queue
 
 
 def run(
@@ -272,8 +279,12 @@ def run(
         host_slow: dict[str, int] = {}     # consecutive timeouts / 5xx
         host_guard = threading.Lock()
 
-        def work(tpl_id: int, template: str, page: str, domain: str):
+        # (site id, report site) pairs that already gave a link in this run
+        linked_here: set[tuple[int, str]] = set()
+
+        def work(site_id: int, tpl_id: int, template: str, page: str, domain: str):
             host = (urlsplit(page).hostname or "").lower()
+            key = (site_id, root_domain(host))
             with host_guard:
                 if host_down.get(host, 0) >= HOST_DOWN_AFTER:
                     return tpl_id, page, PageResult(IA_ERROR, detail="ConnectError: host down in this run")
@@ -286,6 +297,8 @@ def run(
                 # re-check: the host may have tripped while this job waited
                 # for its turn (dozens of its pages can be queued behind it)
                 with host_guard:
+                    if key in linked_here:
+                        return tpl_id, page, None     # same report site, already linked
                     if host_down.get(host, 0) >= HOST_DOWN_AFTER:
                         tripped = PageResult(IA_ERROR, detail="ConnectError: host down in this run")
                     elif host_slow.get(host, 0) >= HOST_SLOW_AFTER:
@@ -306,6 +319,8 @@ def run(
                     host_slow[host] = host_slow.get(host, 0) + 1
                 else:
                     host_slow[host] = 0
+                if res.status == IA_LINKED:
+                    linked_here.add(key)
             return tpl_id, page, res
 
         # Several sites share one pool: the per-host throttle still keeps one
@@ -328,7 +343,7 @@ def run(
             with ThreadPoolExecutor(max_workers=workers or settings.checker_concurrency) as pool:
                 # handle each page as soon as it answers: one slow host must
                 # not hold every other result (and the DB commit) hostage
-                futures = {pool.submit(work, *j[1:]): j[0] for j in jobs}
+                futures = {pool.submit(work, *j): j[0] for j in jobs}
                 for fut in as_completed(futures):
                     site = site_of[futures[fut]]
                     try:
@@ -337,6 +352,9 @@ def run(
                         log.warning("instant page crashed: %s", exc)
                         continue
                     tpl = tpls[tpl_id]
+                    if res is None:
+                        summary["same_page_skipped"] = summary.get("same_page_skipped", 0) + 1
+                        continue
                     if res.status == IA_ERROR and tpl.links > 0:
                         # a template that is known to work just failed: do not
                         # burn this pair, a later run tries it again

@@ -224,6 +224,25 @@ def test_jobs_queued_behind_a_dead_host_do_not_each_time_out(session):
     assert summary["retry_later"] == 8
 
 
+@respx.mock
+def test_one_link_per_report_site(session):
+    _site(session)
+    session.add_all([
+        LinkTemplate(template="https://rep.example/a/{{DOMAIN}}", host="rep.example", status=TPL_WORKS, links=9),
+        LinkTemplate(template="https://rep.example/b/{{DOMAIN}}", host="rep.example", status=TPL_WORKS, links=5),
+    ])
+    session.commit()
+    respx.get(url__regex=r".*/robots\.txt").mock(return_value=httpx.Response(404))
+    route = respx.get(url__regex=r"https://rep\.example/[ab]/mine\.com").mock(
+        return_value=httpx.Response(200, text='<a href="https://mine.com/">m</a>'))
+
+    summary = runner.run(session, workers=2)
+    assert route.call_count == 1 and summary["linked"] == 1
+    # and a later run does not ask for the other spelling either
+    assert runner.run(session, workers=2)["attempted"] == 0
+    assert route.call_count == 1
+
+
 def test_timeouts_get_a_second_chance():
     assert not runner.is_permanent(runner.PageResult("error", detail="ReadTimeout: timed out"))
     assert runner.is_permanent(runner.PageResult("error", detail="ConnectError: [Errno 11001]"))
