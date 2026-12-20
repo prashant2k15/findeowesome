@@ -502,7 +502,7 @@ volume knob is not the only thing standing between you and that.
 
 ## What is verified, and what needs your server
 
-Everything in this repo is exercised by the test suite (168 tests) and most of
+Everything in this repo is exercised by the test suite (173 tests) and most of
 it has been run against live sites. One piece cannot be verified from a laptop:
 
 | | status |
@@ -515,7 +515,7 @@ it has been run against live sites. One piece cannot be verified from a laptop:
 | Outreach drafting, approval and send gates | tested end to end in dry-run |
 | Submission form detection and filling | **run live**: 17 real pages probed, a real directory form parsed and filled correctly |
 | Footprint discovery through a **real** search engine | **tested against a stubbed SERP only** |
-| Instant backlinks | **run live** (2026-12-20, 5 sites): 2,491 templates tried, 198 distinct link pages found, 186 confirmed on a second load, 83 of them dofollow |
+| Instant backlinks | **run live** (2026-12-20/21, 5 sites): 4,284 templates from 2 public lists tried, 66 work; 198 distinct link pages found, 193 confirmed on a later reload, 84 of them dofollow (about 38 per site, 16 dofollow) |
 | Live `--live` submissions to real directories | **run live** (2026-12-20, 5 sites): 15 accepted ("awaiting approval"), listing finder checks daily |
 
 That last row is honest: SearXNG needs Docker, and every public instance
