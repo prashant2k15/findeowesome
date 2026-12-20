@@ -129,6 +129,24 @@ uvicorn app.api.main:app --reload      # dashboard at http://localhost:8000
 pytest -q
 ```
 
+### Running it from a laptop (no always-on worker)
+
+`scripts/daily.ps1` runs one cycle: re-check links older than a week, new
+instant links, directory submissions (capped per site and per directory),
+listing lookups, new directories when `GITHUB_TOKEN` is set, and the CSV
+report. Logs go to `data/logs/daily-<date>.log`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-daily-task.ps1   # daily 10:00
+# runs late if the laptop was off; never two cycles at once
+Unregister-ScheduledTask -TaskName 'BLF daily' -Confirm:$false             # remove
+```
+
+For a portfolio, set `directories: false` on sites that should get instant
+links only (for example every domain except one per product), and keep
+`SUBMITTER_PER_DIRECTORY_DAILY` low: it spreads the forms for hundreds of
+sites over days instead of sending them all to one directory in an hour.
+
 ---
 
 ## The schedule
@@ -502,7 +520,7 @@ volume knob is not the only thing standing between you and that.
 
 ## What is verified, and what needs your server
 
-Everything in this repo is exercised by the test suite (173 tests) and most of
+Everything in this repo is exercised by the test suite (178 tests) and most of
 it has been run against live sites. One piece cannot be verified from a laptop:
 
 | | status |
