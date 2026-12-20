@@ -455,3 +455,82 @@ def test_one_listing_per_directory_per_site(session):
 
     runner.run(session, limit=5, dry_run=False, scan=10)
     assert post.call_count == 1
+
+
+# --- regressions found in review -------------------------------------------
+def _site2(session, dom="two.com", email="me@two.com"):
+    s = TargetSite(url=f"https://{dom}", domain=dom, title="Two", email=email,
+                   description_short="Two", category="Business", daily_limit=10)
+    session.add(s)
+    session.flush()
+    return s
+
+
+@respx.mock
+def test_dry_run_covers_every_site_not_only_the_first(session):
+    _site(session)
+    _site2(session)
+    _opportunity(session, "https://ok.com/submit")
+    session.commit()
+    respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=SUBMIT_FORM))
+    runner.run(session, limit=1, dry_run=True)
+    rows = list(session.execute(select(Submission)).scalars())
+    assert sorted(r.target_site_id for r in rows) == [1, 2]
+
+
+@respx.mock
+def test_a_failure_from_one_sites_data_does_not_block_the_page_for_others(session):
+    a = _site(session)
+    a.email = None                     # this site cannot fill the required email
+    b = _site2(session)
+    _opportunity(session, "https://ok.com/submit")
+    session.commit()
+    form = SUBMIT_FORM.replace('name="owner_mail" type="email"', 'name="owner_mail" type="email" required')
+    respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=form))
+    respx.post("https://ok.com/add-listing.php").mock(
+        return_value=httpx.Response(200, text="Thank you for your submission"))
+
+    runner.run(session, limit=5, dry_run=False, site_id=a.id)
+    assert [o.url for o in runner.queue_for_site(session, b, 10)] == ["https://ok.com/submit"]
+
+
+@respx.mock
+def test_a_crash_after_the_post_never_sends_the_form_again(session, monkeypatch):
+    _site(session)
+    _opportunity(session, "https://ok.com/submit")
+    session.commit()
+    respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=SUBMIT_FORM))
+    post = respx.post("https://ok.com/add-listing.php").mock(
+        return_value=httpx.Response(200, text="Thank you for your submission"))
+
+    def boom(*a, **k):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(runner, "add_backlink", boom)
+    with pytest.raises(RuntimeError):
+        runner.run(session, limit=5, dry_run=False)
+    session.rollback()
+
+    monkeypatch.undo()
+    runner.run(session, limit=5, dry_run=False)
+    assert post.call_count == 1
+    sub = session.execute(select(Submission)).scalar_one()
+    assert sub.status == "posting" and sub.attempts == 1   # outcome unknown, never resent
+
+
+@respx.mock
+def test_other_pages_of_a_directory_already_posted_to_are_recorded_once(session):
+    _site(session)
+    _opportunity(session, "https://dir.com/submit?c=1", score=0.9)
+    _opportunity(session, "https://dir.com/submit?c=2", score=0.8)
+    session.commit()
+    get = respx.get(url__regex=r"https://dir\.com/submit\?c=\d").mock(
+        return_value=httpx.Response(200, text=SUBMIT_FORM))
+    respx.post("https://dir.com/add-listing.php").mock(
+        return_value=httpx.Response(200, text="Thank you for your submission"))
+
+    runner.run(session, limit=5, dry_run=False, scan=10)
+    calls = get.call_count
+    runner.run(session, limit=5, dry_run=False, scan=10)
+    assert get.call_count == calls                        # nothing left to fetch
+    statuses = sorted(s.status for s in session.execute(select(Submission)).scalars())
+    assert statuses == ["skipped_duplicate", SUB_SUBMITTED]

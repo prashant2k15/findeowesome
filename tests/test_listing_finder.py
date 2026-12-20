@@ -49,3 +49,29 @@ def test_check_submissions_moves_a_found_listing_to_live():
     rep = listing_finder.check_submissions(s)
     assert rep["found"] == 1
     assert link.status == "live" and "search.php" in link.source_url and link.is_dofollow
+
+
+@respx.mock
+def test_found_href_becomes_the_tracked_target_and_clashes_merge():
+    from sqlalchemy import select
+
+    from app.db.models import Backlink, Submission
+
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    s = sessionmaker(bind=eng, expire_on_commit=False)()
+    a = add_backlink(s, "https://dir.example/submit.php?c=1", "https://mine.com/", project="submission:mine.com")
+    b = add_backlink(s, "https://dir.example/submit.php?c=2", "https://mine.com/", project="submission:mine.com")
+    s.add_all([Submission(opportunity_id=1, target_site_id=1, submit_url="x", status="submitted", backlink_id=a.id),
+               Submission(opportunity_id=2, target_site_id=1, submit_url="y", status="submitted", backlink_id=b.id)])
+    s.commit()
+    respx.get("https://dir.example/").mock(return_value=httpx.Response(200, text=HOME))
+    respx.get("https://dir.example/search.php", params={"search": "mine.com", "type": "links"}).mock(
+        return_value=httpx.Response(200, text='<a href="http://www.mine.com/about">Mine</a>'))
+
+    listing_finder.check_submissions(s)
+    s.commit()
+    links = list(s.execute(select(Backlink)).scalars())
+    assert len(links) == 1                                  # the duplicate merged away
+    assert links[0].target_url == "https://mine.com/about" and links[0].status == "live"
+    assert {x.backlink_id for x in s.execute(select(Submission)).scalars()} == {links[0].id}

@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.checkers.live_checker import DomainThrottle
 from app.config import settings
-from app.db.models import LINK_LIVE, LINK_MISSING, LINK_PENDING, Backlink, utcnow
+from app.db.models import LINK_LIVE, LINK_MISSING, LINK_PENDING, Backlink, Submission, utcnow
 from app.processors.url_cleaner import canonical_url
 
 log = logging.getLogger(__name__)
@@ -116,6 +116,9 @@ def check_submissions(session: Session, limit: int | None = None) -> dict:
     rows = list(session.execute(
         select(Backlink).where(Backlink.project.like("submission:%"),
                                Backlink.status == LINK_PENDING)
+        # never-checked first, then the longest-waiting: with more than
+        # `limit` pending, every one still gets its turn
+        .order_by(Backlink.last_checked.is_(None).desc(), Backlink.last_checked.asc())
         .limit(limit or 500)
     ).scalars())
     summary = {"checked": 0, "found": 0, "still_pending": 0, "expired": 0}
@@ -145,11 +148,27 @@ def check_submissions(session: Session, limit: int | None = None) -> dict:
         if hit:
             page, link = hit
             src = canonical_url(page) or page
+            # store the href actually found, so the tracker's exact-URL check
+            # later looks for the same link (mine.com/about, www., ...)
+            tgt = canonical_url(link["href"]) or link["href"]
             clash = session.execute(select(Backlink).where(
-                Backlink.source_url == src, Backlink.target_url == b.target_url,
+                Backlink.source_url == src, Backlink.target_url == tgt,
                 Backlink.id != b.id)).scalar_one_or_none()
-            if clash is None:
-                b.source_url = src
+            if clash is not None:
+                # the same listing is already tracked (two pages of one
+                # directory were submitted before per-host dedupe existed):
+                # point the submissions at that row and drop this one
+                for sub in session.execute(
+                        select(Submission).where(Submission.backlink_id == b.id)).scalars():
+                    sub.backlink_id = clash.id
+                if clash.status != LINK_LIVE:
+                    clash.status = LINK_LIVE
+                    clash.first_seen_live = clash.first_seen_live or utcnow()
+                session.delete(b)
+                summary["found"] += 1
+                continue
+            b.source_url = src
+            b.target_url = tgt
             b.status = LINK_LIVE
             b.is_dofollow = link["dofollow"]
             b.rel = link["rel"]

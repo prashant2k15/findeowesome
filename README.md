@@ -320,13 +320,26 @@ but nothing is POSTed. Read a few payloads first, then switch it off.
 
 ### Run `blf submit probe` before expecting results
 
-This is the honest number. A real probe of 17 verified opportunities:
+This is the honest number. The first full run (2026-12-20), 1,984 live
+directory / profile / article pages harvested from public GitHub lists:
 
 ```
-  7  blocked      (captcha, or email verification)
-  7  no plain HTML form  (JavaScript-only signup flows)
-  3  USABLE
+  856  no plain HTML form        (JavaScript-only sign-up flows)
+  451  captcha
+  273  failed before posting     (no URL field, a required field we cannot fill, page gone)
+   93  paid listing
+   57  email verification
+   15  login required
+  239  a fillable form - of which only ~12 were genuine, on-topic web directories.
+       The rest were newsletter boxes, account sign-ups, blog comment forms,
+       URL scanners and AI-tool / SaaS / game directories; `fit.py` now
+       refuses all of those.
 ```
+
+Live, those ~12 directories gave 3 accepted listings per site ("awaiting
+approval"); the others rejected the form or only accept JavaScript posts.
+Unattended directory submission in 2026 is a trickle, not a firehose - which
+is why the instant-backlink module exists alongside it.
 
 That ratio is the reality of unattended submission in 2026, not a limitation of
 this code. Every attempt is recorded with its reason, so you always know whether
@@ -478,7 +491,7 @@ volume knob is not the only thing standing between you and that.
 
 ## What is verified, and what needs your server
 
-Everything in this repo is exercised by the test suite (79 tests) and most of
+Everything in this repo is exercised by the test suite (168 tests) and most of
 it has been run against live sites. One piece cannot be verified from a laptop:
 
 | | status |
@@ -491,7 +504,8 @@ it has been run against live sites. One piece cannot be verified from a laptop:
 | Outreach drafting, approval and send gates | tested end to end in dry-run |
 | Submission form detection and filling | **run live**: 17 real pages probed, a real directory form parsed and filled correctly |
 | Footprint discovery through a **real** search engine | **tested against a stubbed SERP only** |
-| Live `--live` submissions to real directories | **not run** - dry run only, that switch is yours to flip |
+| Instant backlinks | **run live** (2026-12-20, 5 sites): 2,491 templates tried, 198 distinct link pages found, 186 confirmed on a second load, 83 of them dofollow |
+| Live `--live` submissions to real directories | **run live** (2026-12-20, 5 sites): 15 accepted ("awaiting approval"), listing finder checks daily |
 
 That last row is honest: SearXNG needs Docker, and every public instance
 refuses programmatic JSON (HTML, 429 or a bot challenge), so the live-SERP path

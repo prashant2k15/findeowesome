@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from urllib.parse import urlsplit
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.orm import Session
 
 from app.checkers.live_checker import DomainThrottle
@@ -53,6 +53,9 @@ SUBMITTABLE_KINDS = (
     KIND_QA, KIND_ARTICLE,
 )
 
+SUB_POSTING = "posting"                    # claimed right before a POST
+SUB_SKIPPED_DUPLICATE = "skipped_duplicate"  # site already listed at this directory
+
 SITE_INDEPENDENT_SKIPS = (
     "skipped_captcha", "skipped_email", "skipped_login", "skipped_paid", "no_form",
 )
@@ -70,19 +73,33 @@ def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Oppor
     A dry-run row (status ``pending``) does not count as done: it only shows
     what would be sent, so a later live run must still be able to work it.
     """
+    # A temporary failure before anything was sent (timeout, 5xx, 429) is
+    # retried a day later; everything else this site saw is final for it.
+    retry_after = utcnow() - timedelta(days=1)
+    transient = and_(
+        Submission.status == SUB_FAILED,
+        Submission.attempts == 0,
+        or_(Submission.http_status.is_(None), Submission.http_status >= 500,
+            Submission.http_status == 429),
+        Submission.attempted_at < retry_after,
+    )
     done = select(Submission.opportunity_id).where(
         Submission.target_site_id == site.id,
         Submission.status != SUB_PENDING,
+        not_(transient),
     )
 
-    # a captcha / JS-only form / paywall is the same for every one of your
-    # sites, so a page another site already hit one on is not fetched again
+    # a captcha / JS-only form / paywall / a form with no URL field is the
+    # same for every one of your sites, so it is not fetched again for them.
+    # Failures that depend on this site's data (a required field it has no
+    # value for) are NOT shared: another site may well have that value.
     blocked_anywhere = select(Submission.opportunity_id).where(
         or_(
             Submission.status.in_(SITE_INDEPENDENT_SKIPS),
-            # failed before anything was sent (no URL field, a required
-            # field we cannot fill, page gone): the same for every site
-            (Submission.status == SUB_FAILED) & (Submission.attempts == 0),
+            and_(Submission.status == SUB_FAILED, Submission.attempts == 0,
+                 Submission.http_status.in_([404, 410])),
+            and_(Submission.status == SUB_FAILED, Submission.attempts == 0,
+                 Submission.detail == "form has no field that accepts a website URL"),
         )
     )
     previewed = select(Submission.opportunity_id).where(
@@ -171,25 +188,41 @@ def run(
             # time (a fresh GET right before each POST keeps CSRF tokens valid),
             # and stop once `budget` forms have really been sent.
             sent = 0
+            previewed_ok = 0          # dry run: forms that would be sent, this site
             # one listing per directory per site, however many of its pages
             # (category URLs, duplicates in the lists) are in the queue
             posted_hosts = _posted_hosts(session, site.id)
             for opp, target, preview in previews:
-                host = root_domain(host_of(target))
-                if not dry_run and preview.status == engine.SUB_PENDING_DRY and host in posted_hosts:
-                    continue
-                if dry_run and summary.get("dry_run", 0) >= budget:
+                if dry_run and previewed_ok >= budget:
                     break
                 if not dry_run and sent >= budget:
                     break
-                if preview.status == engine.SUB_PENDING_DRY and not dry_run:
+                host = root_domain(host_of(target))
+
+                if not dry_run and preview.status == engine.SUB_PENDING_DRY and host in posted_hosts:
+                    result = engine.SubmitResult(
+                        SUB_SKIPPED_DUPLICATE,
+                        detail=f"this site already has a listing request at {host}",
+                    )
+                elif not dry_run and preview.status == engine.SUB_PENDING_DRY:
+                    # Claim the pair BEFORE sending, and commit: if the process
+                    # dies or the DB write fails after the POST, the row still
+                    # says a form may have gone out and it is never resent.
+                    claim = _record(session, opp, site, target, preview, SUB_POSTING, posted=True)
+                    claim.detail = "form being sent - outcome unknown if this status remains"
+                    session.commit()
                     result = engine.submit_one(client, target, data, dry_run=False, allow_blockers=allow)
+                    if not result.posted:
+                        # the fresh GET found something else (captcha, no form):
+                        # nothing was sent after all, release the claim
+                        claim.attempts = max(0, (claim.attempts or 1) - 1)
                 else:
                     result = preview
 
                 status = SUB_PENDING if result.status == engine.SUB_PENDING_DRY else result.status
-                record = _record(session, opp, site, target, result, status)
+                record = _record(session, opp, site, target, result, status, posted=False)
                 sent += int(result.posted)
+                previewed_ok += int(status == SUB_PENDING)
                 if result.posted:
                     posted_hosts.add(host)
 
@@ -213,8 +246,9 @@ def run(
                 if result.posted or status == SUB_PENDING:
                     log.info("%s %s -> %s (%s)", "DRY RUN" if dry_run else "SUBMIT",
                              target[:70], status, (result.detail or "")[:80])
-                session.flush()
-            session.commit()
+                # commit every result: progress survives an interruption and
+                # the SQLite write lock is never held across network calls
+                session.commit()
 
     return summary
 
@@ -250,8 +284,14 @@ def _preview_all(client, queue, data: SiteData, allow) -> list:
     ]
 
 
-def _record(session: Session, opp, site, target: str, result, status: str) -> Submission:
-    """Write one attempt; the dry-run row for the same pair is reused."""
+def _record(session: Session, opp, site, target: str, result, status: str,
+            posted: bool | None = None) -> Submission:
+    """Write one attempt; the dry-run row for the same pair is reused.
+
+    ``posted`` overrides ``result.posted`` for the attempts counter: True when
+    claiming a pair right before sending, False when writing the outcome of a
+    send that was already counted by its claim.
+    """
     record = session.execute(
         select(Submission).where(
             Submission.opportunity_id == opp.id,
@@ -270,7 +310,8 @@ def _record(session: Session, opp, site, target: str, result, status: str) -> Su
     record.detail = result.detail[:4000] if result.detail else None
     record.fields_sent = result.fields_sent or {}
     record.blockers = result.blockers or []
-    record.attempts = (record.attempts or 0) + (1 if result.posted else 0)
+    count = result.posted if posted is None else posted
+    record.attempts = (record.attempts or 0) + (1 if count else 0)
     record.attempted_at = utcnow()
     session.flush()
     return record
