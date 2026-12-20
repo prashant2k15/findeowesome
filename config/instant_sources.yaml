@@ -13,3 +13,16 @@ sources:
   # written for a sample domain instead of a placeholder
   - url: https://raw.githubusercontent.com/h4cklinker/Backlinker/HEAD/urlbacklinks.json
     sample_domain: h4link.duckdns.org
+  # {url} / {host} placeholders, numbered TSV, CSV and JavaScript tools
+  # ('http://x/' + domain) are all read by load_source
+  - https://raw.githubusercontent.com/hoilung/Client/master/Client/link.txt
+  - https://raw.githubusercontent.com/mandeepsng/stool/master/core/library/backlink.dblinks
+  - https://raw.githubusercontent.com/pakteguhcom/file.pakteguh.com/master/js/baclink.js
+  - url: https://raw.githubusercontent.com/oguzhan18/imt-website-submitter/master/src/url/url-list.json
+    sample_domain: oguzhancart.dev
+  - url: https://raw.githubusercontent.com/Mayankvlog/zetrotime/main/backlinks.csv
+    sample_domain: zentrotime.netlify.app
+  - url: https://raw.githubusercontent.com/Ei-Dolon/Jetset/main/www.jetsettoken.BacklinkMaker.txt
+    sample_domain: jetsettoken.com
+  - url: https://raw.githubusercontent.com/saa1/sa/gh-pages/seo/udata2.js
+    sample_domain: blog.kk-a.com

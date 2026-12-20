@@ -73,6 +73,18 @@ def test_load_source_accepts_json_and_text():
     assert runner.load_source("# c\nhttps://a.example/{{DOMAIN}}\n\n") == ["https://a.example/{{DOMAIN}}"]
 
 
+def test_load_source_reads_the_other_public_formats():
+    js = "urls.push(\n" + "".join(f"'http://s{i}.example/' + domain,\n" for i in range(5)) + \
+        "'http://q.example/?d=' + domain + '&x=1');"
+    out = runner.load_source(js)
+    assert out[0] == "http://s0.example/{{DOMAIN}}" and "http://q.example/?d={{DOMAIN}}&x=1" in out
+    tsv = "#\tPages\tStatus\n1\thttp://a.example/site/mine.org\tSuccess\n2\thttp://b.example/mine.org/\tSuccess"
+    assert runner.load_source(tsv, "mine.org") == ["http://a.example/site/{{DOMAIN}}", "http://b.example/{{DOMAIN}}/"]
+    braces = "http://a.example/{host}\nhttp://b.example/{url}.html\nhttp://c.example/{{DOMAIN}}"
+    assert runner.load_source(braces) == [
+        "http://a.example/{{DOMAIN}}", "http://b.example/{{DOMAIN}}.html", "http://c.example/{{DOMAIN}}"]
+
+
 # --- link proof --------------------------------------------------------------
 def test_find_site_link_prefers_dofollow():
     html = """<a href="https://mine.com/" rel="nofollow">Mine</a>
@@ -155,7 +167,8 @@ def test_dead_host_is_retired_after_one_site(session):
 def test_batch_of_sites_shares_one_pool(session):
     for i in range(5):
         _site(session, f"https://s{i}.com/", f"s{i}.com")
-    session.add(LinkTemplate(template="https://good.example/www/{{DOMAIN}}", host="good.example"))
+    session.add(LinkTemplate(template="https://good.example/www/{{DOMAIN}}", host="good.example",
+                             status=TPL_WORKS, links=1))
     session.commit()
     respx.get(url__regex=r".*/robots\.txt").mock(return_value=httpx.Response(404))
     for i in range(5):
@@ -241,6 +254,21 @@ def test_one_link_per_report_site(session):
     # and a later run does not ask for the other spelling either
     assert runner.run(session, workers=2)["attempted"] == 0
     assert route.call_count == 1
+
+
+@respx.mock
+def test_an_unproven_template_is_tried_on_two_sites_per_batch(session):
+    for i in range(6):
+        _site(session, f"https://s{i}.com/", f"s{i}.com")
+    session.add(LinkTemplate(template="https://new.example/www/{{DOMAIN}}", host="new.example"))
+    session.commit()
+    respx.get(url__regex=r".*/robots\.txt").mock(return_value=httpx.Response(404))
+    route = respx.get(url__regex=r"https://new\.example/www/.*").mock(
+        return_value=httpx.Response(200, text="<p>nothing</p>"))
+
+    runner.run(session, workers=4, sites_per_batch=6, learn_after=2)
+    assert route.call_count == 2
+    assert session.execute(select(LinkTemplate)).scalar_one().status == TPL_NOLINK
 
 
 def test_timeouts_get_a_second_chance():

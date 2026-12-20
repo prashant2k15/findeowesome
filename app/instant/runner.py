@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from datetime import timedelta
@@ -75,24 +76,46 @@ def load_source(text: str, sample_domain: str | None = None) -> list[str]:
     (``http://stats.example/h4link.duckdns.org``); ``sample_domain`` turns
     those back into ``{{DOMAIN}}`` templates.
     """
-    text = (text or "").strip()
+    text = (text or "").strip().lstrip("\ufeff")
     if not text:
         return []
+    items: list[str] = []
     if text[0] in "[{":
-        data = json.loads(text)
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
         if isinstance(data, dict):
             data = next((v for v in data.values() if isinstance(v, list)), [])
-        items = []
-        for x in data:
+        for x in data or []:
             if isinstance(x, dict):
                 x = x.get("url") or x.get("template")
             if isinstance(x, str):
-                items.append(x)
-    else:
-        items = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+                items.append(x.strip())
+    if not items:
+        # JavaScript tools: 'http://stats.example/' + domain + '/report'
+        items = [a + "{{DOMAIN}}" + (c or "") for a, c in _JS_CONCAT.findall(text)]
+    if len(items) < 5:
+        # one URL per line, wherever it sits (numbered TSV, CSV, JS arrays)
+        found = []
+        for ln in text.splitlines():
+            if ln.lstrip().startswith("#") and "http" not in ln[:3]:
+                continue
+            m = _URL_IN_LINE.search(ln)
+            if m:
+                found.append(m.group(0))
+        items = items + found if items else found
     if sample_domain:
         items = [x.replace(sample_domain, "{{DOMAIN}}") for x in items]
-    return items
+    # other placeholder spellings seen in public lists
+    items = [_ALT_PLACEHOLDER.sub("{{DOMAIN}}", x) for x in items]
+    return list(dict.fromkeys(i for i in items if i))
+
+
+_JS_CONCAT = re.compile(
+    r"""['"](https?://[^'"\s]+)['"]\s*\+\s*[A-Za-z_]\w*(?:\s*\+\s*['"]([^'"\s]*)['"])?""")
+_URL_IN_LINE = re.compile(r"""https?://[^\s"'<>`,|\t]+""")
+_ALT_PLACEHOLDER = re.compile(r"(?<!\{)\{(?:url|host|domain|site)\}(?!\})|\[DOMAIN\]|%DOMAIN%", re.I)
 
 
 def _source_spec(src) -> tuple[str, str | None]:
@@ -330,10 +353,17 @@ def run(
         for start in range(0, len(sites), batch):
             chunk = sites[start:start + batch]
             jobs, tpls, site_of = [], {}, {}
+            trial: dict[int, int] = {}     # untested template -> sites it is queued for
             for site in chunk:
                 domain = site_root(site.url)
                 queue = _queue(session, site, limit)
                 for t in queue:
+                    if t.status == TPL_UNTESTED:
+                        # an unproven template is tried on `learn_after` sites
+                        # first; only once it links do the other sites get it
+                        if trial.get(t.id, 0) >= learn_after:
+                            continue
+                        trial[t.id] = trial.get(t.id, 0) + 1
                     tpls[t.id] = t
                     jobs.append((site.id, t.id, t.template, expand(t.template, site.url), domain))
                 site_of[site.id] = site
