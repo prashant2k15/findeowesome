@@ -166,10 +166,14 @@ def discover_lists(session, per_query: int = 10) -> int:
                 if not full or full in inspected_repos:
                     continue
                 inspected_repos.add(full)
-                for path in _candidate_files(client, full, branch):
+                paths = _candidate_files(client, full, branch)     # network first...
+                for path in paths:
                     raw = _raw_url(full, branch, path)
                     if _register_seed(session, raw, f"github:{full}:{path}"):
                         registered += 1
+                # ...then a short write: SQLite has one writer, and other jobs
+                # (instant runs, submissions) must not wait on GitHub calls
+                session.commit()
             time.sleep(1)
     session.flush()
     log.info("discover_lists registered %s new GitHub list files", registered)
@@ -193,6 +197,8 @@ def harvest_sources(session, limit: int = 40) -> tuple[int, int]:
         follow_redirects=True,
     ) as client:
         for src in sources:
+            # commit per list: the write lock is never held across a download
+            session.commit()
             text = _fetch_source(client, src)
             src.last_fetched = utcnow()
             if text is None:
@@ -222,7 +228,7 @@ def harvest_sources(session, limit: int = 40) -> tuple[int, int]:
             log.info("seed %s -> %s urls, %s new", src.label or src.url, seen, created)
             time.sleep(0.3)
 
-    session.flush()
+    session.commit()
     return seen_total, new_total
 
 
