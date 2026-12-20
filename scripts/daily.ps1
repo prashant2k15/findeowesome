@@ -15,6 +15,16 @@ $logDir = Join-Path $root 'data\logs'
 New-Item -ItemType Directory -Force $logDir | Out-Null
 $log = Join-Path $logDir ("daily-{0}.log" -f (Get-Date -Format 'yyyy-MM-dd'))
 
+# A manual run (or yesterday's cycle) still going: two writers on the same
+# pairs would clash, so skip today and let that one finish.
+$busy = Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+    Where-Object { $_.CommandLine -like '*app.cli*' -and $_.CommandLine -match ' (instant|submit) ' }
+if ($busy) {
+    Add-Content -Path $log -Value ("{0} skipped: another blf run is active (pid {1})" -f
+        (Get-Date -Format 'HH:mm:ss'), (($busy | ForEach-Object ProcessId) -join ',')) -Encoding utf8
+    exit 0
+}
+
 function Invoke-Step([string]$name, [string[]]$cliArgs) {
     Add-Content -Path $log -Value ("`n=== {0} {1} ===" -f (Get-Date -Format 'HH:mm:ss'), $name) -Encoding utf8
     # PowerShell 5.1 '>>' writes UTF-16; keep the whole log in UTF-8
