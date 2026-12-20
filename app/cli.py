@@ -716,7 +716,7 @@ def _instant_sources() -> list[str]:
     if not path.exists():
         return []
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    return [s for s in (data.get("sources") or []) if isinstance(s, str)]
+    return [s for s in (data.get("sources") or []) if isinstance(s, (str, dict))]
 
 
 @instant_app.command("sync")

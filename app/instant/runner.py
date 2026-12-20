@@ -62,8 +62,14 @@ BROWSER_UA = (
 
 
 # --- loading templates ----------------------------------------------------
-def load_source(text: str) -> list[str]:
-    """A source is a JSON list, a JSON object holding one, or one URL per line."""
+def load_source(text: str, sample_domain: str | None = None) -> list[str]:
+    """A source is a JSON list (of strings, or of {"url": ...} objects), a JSON
+    object holding one, or one URL per line.
+
+    Some public lists are written for a sample domain instead of a placeholder
+    (``http://stats.example/h4link.duckdns.org``); ``sample_domain`` turns
+    those back into ``{{DOMAIN}}`` templates.
+    """
     text = (text or "").strip()
     if not text:
         return []
@@ -71,21 +77,45 @@ def load_source(text: str) -> list[str]:
         data = json.loads(text)
         if isinstance(data, dict):
             data = next((v for v in data.values() if isinstance(v, list)), [])
-        return [str(x) for x in data if isinstance(x, str)]
-    return [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+        items = []
+        for x in data:
+            if isinstance(x, dict):
+                x = x.get("url") or x.get("template")
+            if isinstance(x, str):
+                items.append(x)
+    else:
+        items = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+    if sample_domain:
+        items = [x.replace(sample_domain, "{{DOMAIN}}") for x in items]
+    return items
 
 
-def sync_templates(session: Session, sources: list[str], client: httpx.Client | None = None) -> dict:
-    """Download every source list and store the templates worth trying."""
+def _source_spec(src) -> tuple[str, str | None]:
+    if isinstance(src, dict):
+        return str(src.get("url", "")), src.get("sample_domain")
+    return str(src), None
+
+
+def sync_templates(session: Session, sources: list, client: httpx.Client | None = None) -> dict:
+    """Download every source list and store the templates worth trying.
+
+    A template on a host whose every known template is already dead is not
+    added: another spelling of a dead site is still a dead site.
+    """
     own = client or httpx.Client(timeout=settings.request_timeout, follow_redirects=True)
     have = set(session.execute(select(LinkTemplate.template)).scalars())
-    stats = {"seen": 0, "added": 0, "rejected": 0, "sources_failed": 0}
+    host_states: dict[str, set[str]] = {}
+    for host, st in session.execute(select(LinkTemplate.host, LinkTemplate.status)):
+        host_states.setdefault(host, set()).add(st)
+    dead_hosts = {h for h, sts in host_states.items() if sts == {TPL_DEAD}}
+    stats = {"seen": 0, "added": 0, "rejected": 0, "dead_host": 0, "sources_failed": 0}
     try:
-        for src in sources:
+        for spec in sources:
+            src, sample = _source_spec(spec)
             try:
                 r = own.get(src)
                 r.raise_for_status()
-                items = load_source(r.text)
+                items = load_source(r.text, sample)
             except Exception as exc:
                 log.warning("template source failed %s: %s", src, exc)
                 stats["sources_failed"] += 1
@@ -95,6 +125,9 @@ def sync_templates(session: Session, sources: list[str], client: httpx.Client | 
                 t = normalise(raw)
                 if reject_reason(t):
                     stats["rejected"] += 1
+                    continue
+                if template_host(t) in dead_hosts:
+                    stats["dead_host"] += 1
                     continue
                 if t in have or len(t) > 1024:
                     continue

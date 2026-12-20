@@ -298,7 +298,7 @@ def job_instant_sync(session) -> tuple[int, int, str]:
 
     path = settings.config_dir / "instant_sources.yaml"
     data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
-    sources = [s for s in ((data or {}).get("sources") or []) if isinstance(s, str)]
+    sources = [s for s in ((data or {}).get("sources") or []) if isinstance(s, (str, dict))]
     if not sources:
         return 0, 0, "no instant template sources configured"
     stats = sync_templates(session, sources)

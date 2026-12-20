@@ -192,3 +192,9 @@ def test_verify_marks_a_vanished_link_missing(session):
     session.commit()
     link = session.execute(select(Backlink)).scalar_one()
     assert rep["lost"] == 1 and link.status == "missing" and link.lost_at is not None
+
+
+def test_load_source_with_sample_domain_objects():
+    text = '[{"url": "http://stats.example/h4link.duckdns.org"}, {"url": "http://w.example/?d=h4link.duckdns.org"}]'
+    assert runner.load_source(text, "h4link.duckdns.org") == [
+        "http://stats.example/{{DOMAIN}}", "http://w.example/?d={{DOMAIN}}"]

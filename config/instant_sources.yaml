@@ -10,3 +10,6 @@
 
 sources:
   - https://raw.githubusercontent.com/backlink-generator-tool/backlink-generator-tool/main/backlink-templates.json
+  # written for a sample domain instead of a placeholder
+  - url: https://raw.githubusercontent.com/h4cklinker/Backlinker/HEAD/urlbacklinks.json
+    sample_domain: h4link.duckdns.org
