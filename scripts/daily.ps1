@@ -19,9 +19,15 @@ $log = Join-Path $logDir ("daily-{0}.log" -f (Get-Date -Format 'yyyy-MM-dd'))
 # A manual run (or yesterday's cycle) of the same command still going: two
 # writers on the same pairs would clash, so that step is skipped today while
 # the rest of the cycle still runs.
+# Only this copy's runs count: another copy of the tool on the same machine
+# (its own folder and .venv) has its own database and its own cycle.
+$venvDir = (Join-Path $root '.venv') + '\'
 function Get-BusyPid([string]$kind) {
     Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
-        Where-Object { $_.CommandLine -like '*app.cli*' -and $_.CommandLine -match " $kind " } |
+        Where-Object {
+            $_.ExecutablePath -and $_.ExecutablePath.StartsWith($venvDir, [StringComparison]::OrdinalIgnoreCase) -and
+            $_.CommandLine -like '*app.cli*' -and $_.CommandLine -match " $kind "
+        } |
         ForEach-Object { $_.ProcessId }
 }
 
