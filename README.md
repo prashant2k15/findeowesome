@@ -131,15 +131,23 @@ pytest -q
 
 ### Running it from a laptop (no always-on worker)
 
-`scripts/daily.ps1` runs one cycle: re-check links older than a week, new
-instant links, directory submissions (capped per site and per directory),
-listing lookups, new directories when `GITHUB_TOKEN` is set, and the CSV
+`scripts/daily.ps1` runs one cycle: re-check links older than a week,
+directory submissions (capped per site and per directory), listing lookups,
+new instant links, new directories when `GITHUB_TOKEN` is set, and the CSV
 report. Logs go to `data/logs/daily-<date>.log`.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install-daily-task.ps1   # daily 10:00
 # runs late if the laptop was off; never two cycles at once
 Unregister-ScheduledTask -TaskName 'BLF daily' -Confirm:$false             # remove
+```
+
+A second copy of the tool on the same machine (another folder, its own
+`.venv`, `.env` and `data/`) needs its own task name, or it replaces the
+first copy's task:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-daily-task.ps1 -TaskName 'BLF daily 2' -At '14:00'
 ```
 
 For a portfolio, set `directories: false` on sites that should get instant
