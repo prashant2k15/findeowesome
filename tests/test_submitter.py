@@ -1,6 +1,8 @@
 """Tests for the submission engine: detection, mapping, posting, queueing."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 import httpx
 import pytest
 import respx
@@ -506,6 +508,42 @@ def test_a_field_no_site_can_fill_blocks_the_page_for_every_site(session):
     runner.run(session, limit=5, dry_run=False, site_id=a.id)
     assert get.call_count == 1
     assert runner.queue_for_site(session, b, 10) == []      # b is not sent to fetch it again
+
+
+@respx.mock
+def test_a_password_no_site_has_blocks_the_page_for_every_site(session):
+    a = _site(session)
+    b = _site2(session)
+    _opportunity(session, "https://ok.com/submit")
+    session.commit()
+    form = SUBMIT_FORM.replace("</form>", '<input name="password" type="password" required></form>')
+    get = respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=form))
+
+    runner.run(session, limit=5, dry_run=False, site_id=a.id)
+    assert get.call_count == 1
+    assert runner.queue_for_site(session, b, 10) == []
+
+    b.password = "s3cret"                             # now a site could fill it
+    session.commit()
+    assert [o.url for o in runner.queue_for_site(session, b, 10)] == ["https://ok.com/submit"]
+
+
+@respx.mock
+def test_a_page_that_is_down_is_not_fetched_for_every_site(session):
+    a = _site(session)
+    b = _site2(session)
+    _opportunity(session, "https://down.com/submit")
+    session.commit()
+    get = respx.get("https://down.com/submit").mock(side_effect=httpx.ConnectError("refused"))
+
+    runner.run(session, limit=5, dry_run=False, site_id=a.id)
+    assert get.call_count == 1
+    assert runner.queue_for_site(session, b, 10) == []
+
+    row = session.scalars(select(Submission)).one()   # 13 hours later it is tried again
+    row.attempted_at = row.attempted_at - timedelta(hours=13)
+    session.commit()
+    assert [o.url for o in runner.queue_for_site(session, b, 10)] == ["https://down.com/submit"]
 
 
 @respx.mock

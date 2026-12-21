@@ -42,7 +42,7 @@ from app.db.models import (
     utcnow,
 )
 from app.submitter import engine
-from app.submitter.field_map import SiteData
+from app.submitter.field_map import SiteData, classify_field
 from app.processors.url_cleaner import host_of, root_domain
 from app.trackers.backlink_tracker import add_backlink
 
@@ -76,6 +76,59 @@ SITE_DATA_HINTS = ("mail", "owner", "contact", "pass", "user", "login", "phone",
                    "mobile", "company", "business", "organi", "city", "town", "address",
                    "zip", "postal", "country", "keyword")
 
+# a page that timed out, refused the connection or answered 5xx/429 for one of
+# your sites is not fetched for the others for this long
+SHARED_TRANSIENT_HOURS = 12
+
+# SiteData fields read from a TargetSite column of the same name
+_SITE_COLUMNS = ("email", "description_short", "description_long", "keywords", "category",
+                 "owner_name", "company", "phone", "city", "country", "username", "password")
+_MISSING_PREFIX = "required fields we cannot fill:"
+
+
+def _filled_by_some_site(session: Session) -> set[str]:
+    """SiteData keys at least one enabled site has a value for."""
+    have = {"url", "title"}
+    row = session.execute(
+        select(*[func.max(func.length(func.coalesce(getattr(TargetSite, c), "")))
+                 for c in _SITE_COLUMNS]).where(TargetSite.enabled.is_(True))
+    ).one()
+    have.update(c for c, n in zip(_SITE_COLUMNS, row) if n)
+    if "description_short" in have:             # long falls back to short
+        have.add("description_long")
+    return have
+
+
+def _nobody_fills(field: str, have: set[str]) -> bool:
+    key = classify_field(field)
+    if key is None:
+        # a field we do not recognise by name: only shared when its name does
+        # not hint at something a site record holds (the label might have)
+        return not any(h in field.lower() for h in SITE_DATA_HINTS)
+    return key not in have
+
+
+def unfillable_everywhere(session: Session) -> list[str]:
+    """Recorded 'required fields we cannot fill' details none of your sites can fill.
+
+    Every site sees the same form, so one required field that no site record
+    has a value for (a password, a phone when no site has one, a tool_name)
+    fails the form for all of them.
+    """
+    have = _filled_by_some_site(session)
+    details = session.scalars(
+        select(Submission.detail).distinct().where(
+            Submission.status == SUB_FAILED,
+            Submission.attempts == 0,
+            Submission.detail.like(_MISSING_PREFIX + "%"),
+        )
+    )
+    return [
+        d for d in details
+        if any(_nobody_fills(f.strip(), have)
+               for f in d[len(_MISSING_PREFIX):].split(",") if f.strip())
+    ]
+
 
 def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Opportunity]:
     """Opportunities this site has not been submitted to yet.
@@ -102,10 +155,16 @@ def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Oppor
     # a captcha / JS-only form / paywall / a form with no URL field is the
     # same for every one of your sites, so it is not fetched again for them.
     # Failures that depend on this site's data (a required field it has no
-    # value for, such as a phone or a password) are NOT shared: another site
-    # may well have that value. A required field no site record can fill
-    # (tool_name, pitch, ...) is the same for all of them.
+    # value for, such as a phone) are NOT shared while another site has that
+    # value. A required field no site record can fill (tool_name, a password
+    # when no site has one) is the same for all of them.
     pre_send = and_(Submission.status == SUB_FAILED, Submission.attempts == 0)
+    down_lately = and_(
+        pre_send,
+        or_(Submission.http_status.is_(None), Submission.http_status >= 500,
+            Submission.http_status == 429),
+        Submission.attempted_at >= utcnow() - timedelta(hours=SHARED_TRANSIENT_HOURS),
+    )
     blocked_anywhere = select(Submission.opportunity_id).where(
         or_(
             Submission.status.in_(SITE_INDEPENDENT_SKIPS),
@@ -114,8 +173,8 @@ def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Oppor
                  Submission.attempted_at >= utcnow() - timedelta(days=14)),
             and_(pre_send, Submission.detail.like("TooManyRedirects%")),
             and_(pre_send, Submission.detail == "form has no field that accepts a website URL"),
-            and_(pre_send, Submission.detail.like("required fields we cannot fill:%"),
-                 not_(or_(*[Submission.detail.ilike(f"%{h}%") for h in SITE_DATA_HINTS]))),
+            and_(pre_send, Submission.detail.in_(unfillable_everywhere(session))),
+            down_lately,
         )
     )
     # a directory that turned down the forms of POST_FAIL_SITES of your sites
