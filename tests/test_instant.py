@@ -307,6 +307,24 @@ def test_backlinks_report_lists_only_your_sites(session, tmp_path):
     assert (tmp_path / "submission_attempts.csv").exists()
 
 
+def test_backlinks_summary_has_one_line_per_site(session, tmp_path):
+    import csv
+
+    from app.exporters.backlinks_report import export
+    from app.trackers.backlink_tracker import add_backlink
+
+    _site(session)
+    for page, dofollow in (("https://a.example/mine.com", True), ("https://b.example/mine.com", False)):
+        b = add_backlink(session, page, "https://mine.com/", project="instant:mine.com")
+        b.status, b.is_dofollow = "live", dofollow
+    session.commit()
+
+    rep = export(session, tmp_path)
+    rows = list(csv.DictReader(open(rep["summary"], encoding="utf-8-sig")))
+    assert rows == [{"your_site": "mine.com", "product": "Mine", "live_links": "2", "dofollow_live": "1",
+                     "linking_domains": "2", "awaiting_approval": "0"}]
+
+
 @respx.mock
 def test_verify_marks_a_vanished_link_missing(session):
     site = _site(session)

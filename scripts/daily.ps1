@@ -8,7 +8,8 @@
 #   new sites       -> register your new live sites (LOCAL_SITES_DIR / LOCAL_SITE_LISTS)
 #   instant run     -> new site-report links (only untried pairs)
 #   discover/harvest/check -> new directories (only with GITHUB_TOKEN set)
-#   backlinks-report -> exports/backlinks_report.csv
+#   backlinks-report -> exports/backlinks_report.csv (+ summary by site)
+#   publish reports -> push the CSVs to a private repo (REPORTS_REPO_DIR)
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -62,3 +63,27 @@ if ($hasToken) {
     Invoke-Step 'check' @('check')
 }
 Invoke-Step 'backlinks report' @('backlinks-report')
+
+# Copy the CSVs into a separate PRIVATE git repo and push them, so the report
+# can be opened from anywhere (this repo may be public: never put them here).
+# Set REPORTS_REPO_DIR in .env to a clone of that private repo.
+$reportsDir = $null
+if (Test-Path $envFile) {
+    $m = Select-String -Path $envFile -Pattern '^\s*REPORTS_REPO_DIR\s*=\s*"?([^"]+?)"?\s*$' | Select-Object -First 1
+    if ($m) { $reportsDir = $m.Matches[0].Groups[1].Value }
+}
+if ($reportsDir -and (Test-Path (Join-Path $reportsDir '.git'))) {
+    Add-Content -Path $log -Value ("`n=== {0} publish reports ===" -f (Get-Date -Format 'HH:mm:ss')) -Encoding utf8
+    $exports = Join-Path $root 'exports'
+    foreach ($f in 'backlinks_summary_by_site.csv', 'backlinks_report.csv', 'submission_attempts.csv') {
+        $src = Join-Path $exports $f
+        if (Test-Path $src) { Copy-Item -Path $src -Destination $reportsDir -Force }
+    }
+    $env:GCM_INTERACTIVE = 'never'      # a scheduled run must never wait on a sign-in window
+    $env:GIT_TERMINAL_PROMPT = '0'
+    & git -C $reportsDir add -A 2>&1 | ForEach-Object { "$_" } | Out-File -FilePath $log -Append -Encoding utf8
+    & git -C $reportsDir commit -q -m ("Backlink report {0}" -f (Get-Date -Format 'yyyy-MM-dd')) 2>&1 |
+        ForEach-Object { "$_" } | Out-File -FilePath $log -Append -Encoding utf8
+    & git -C $reportsDir push -q origin HEAD 2>&1 | ForEach-Object { "$_" } | Out-File -FilePath $log -Append -Encoding utf8
+    Add-Content -Path $log -Value ("=== publish reports exit {0} ===" -f $LASTEXITCODE) -Encoding utf8
+}

@@ -26,6 +26,8 @@ REPORT_COLUMNS = [
 ATTEMPT_COLUMNS = [
     "your_site", "submit_page", "status", "detail", "http_status", "attempted_at",
 ]
+SUMMARY_COLUMNS = ["your_site", "product", "live_links", "dofollow_live", "linking_domains",
+                   "awaiting_approval"]
 
 
 def _iso(dt) -> str:
@@ -43,7 +45,9 @@ def _method(project: str | None) -> tuple[str, str]:
 
 def export(session: Session, out_dir: Path) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
-    sites = {s.id: s.domain for s in session.execute(select(TargetSite)).scalars()}
+    all_sites = list(session.execute(select(TargetSite)).scalars())
+    sites = {s.id: s.domain for s in all_sites}
+    product = {s.domain: s.title for s in all_sites}
 
     # only links to sites you registered: old test rows stay out of the report
     yours = set(sites.values())
@@ -84,6 +88,24 @@ def export(session: Session, out_dir: Path) -> dict:
         w.writeheader()
         w.writerows(rows)
 
+    # one line per site: what most people open first
+    per_site: dict[str, dict] = {}
+    for r in rows:
+        a = per_site.setdefault(r["your_site"], {"live": 0, "dofollow": 0, "awaiting": 0, "domains": set()})
+        if r["status"] == "live":
+            a["live"] += 1
+            a["domains"].add(r["backlink_domain"])
+            a["dofollow"] += r["dofollow"] == "yes"
+        elif r["status"] == "awaiting approval":
+            a["awaiting"] += 1
+    summary_path = out_dir / "backlinks_summary_by_site.csv"
+    with summary_path.open("w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(SUMMARY_COLUMNS)
+        for site, a in sorted(per_site.items(), key=lambda kv: (-kv[1]["live"], kv[0])):
+            w.writerow([site, product.get(site, ""), a["live"], a["dofollow"], len(a["domains"]),
+                        a["awaiting"]])
+
     attempts = []
     for sub in session.execute(select(Submission).order_by(Submission.target_site_id, Submission.id)).scalars():
         attempts.append({
@@ -105,6 +127,7 @@ def export(session: Session, out_dir: Path) -> dict:
     return {
         "report": str(report),
         "attempts": str(attempts_path),
+        "summary": str(summary_path),
         "backlinks": len(rows),
         "live": live,
         "dofollow_live": sum(1 for r in rows if r["status"] == "live" and r["dofollow"] == "yes"),
