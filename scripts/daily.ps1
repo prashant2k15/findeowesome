@@ -15,27 +15,34 @@ $logDir = Join-Path $root 'data\logs'
 New-Item -ItemType Directory -Force $logDir | Out-Null
 $log = Join-Path $logDir ("daily-{0}.log" -f (Get-Date -Format 'yyyy-MM-dd'))
 
-# A manual run (or yesterday's cycle) still going: two writers on the same
-# pairs would clash, so skip today and let that one finish.
-$busy = Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
-    Where-Object { $_.CommandLine -like '*app.cli*' -and $_.CommandLine -match ' (instant|submit) ' }
-if ($busy) {
-    Add-Content -Path $log -Value ("{0} skipped: another blf run is active (pid {1})" -f
-        (Get-Date -Format 'HH:mm:ss'), (($busy | ForEach-Object ProcessId) -join ',')) -Encoding utf8
-    exit 0
+# A manual run (or yesterday's cycle) of the same command still going: two
+# writers on the same pairs would clash, so that step is skipped today while
+# the rest of the cycle still runs.
+function Get-BusyPid([string]$kind) {
+    Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+        Where-Object { $_.CommandLine -like '*app.cli*' -and $_.CommandLine -match " $kind " } |
+        ForEach-Object { $_.ProcessId }
 }
 
-function Invoke-Step([string]$name, [string[]]$cliArgs) {
+function Invoke-Step([string]$name, [string[]]$cliArgs, [string]$guard = '') {
     Add-Content -Path $log -Value ("`n=== {0} {1} ===" -f (Get-Date -Format 'HH:mm:ss'), $name) -Encoding utf8
+    if ($guard) {
+        $busy = @(Get-BusyPid $guard)
+        if ($busy.Count -gt 0) {
+            Add-Content -Path $log -Value ("skipped: a '{0}' run is already active (pid {1})" -f
+                $guard, ($busy -join ',')) -Encoding utf8
+            return
+        }
+    }
     # PowerShell 5.1 '>>' writes UTF-16; keep the whole log in UTF-8
     & $py -m app.cli @cliArgs 2>&1 | ForEach-Object { "$_" } | Out-File -FilePath $log -Append -Encoding utf8
     Add-Content -Path $log -Value ("=== {0} exit {1} ===" -f $name, $LASTEXITCODE) -Encoding utf8
 }
 
-if ((Get-Date).DayOfWeek -eq 'Monday') { Invoke-Step 'instant sync' @('instant', 'sync') }
-Invoke-Step 'instant verify' @('instant', 'verify', '--max-age-hours', '168')
-Invoke-Step 'instant run' @('instant', 'run', '--workers', '150', '--batch', '50')
-Invoke-Step 'submit' @('submit', 'run', '--live', '--limit', '30')
+if ((Get-Date).DayOfWeek -eq 'Monday') { Invoke-Step 'instant sync' @('instant', 'sync') 'instant' }
+Invoke-Step 'instant verify' @('instant', 'verify', '--max-age-hours', '168') 'instant'
+Invoke-Step 'instant run' @('instant', 'run', '--workers', '150', '--batch', '50') 'instant'
+Invoke-Step 'submit' @('submit', 'run', '--live', '--limit', '30') 'submit'
 Invoke-Step 'find listings' @('link', 'find-listings')
 
 $envFile = Join-Path $root '.env'
