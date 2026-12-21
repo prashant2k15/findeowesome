@@ -547,6 +547,25 @@ def test_a_page_that_is_down_is_not_fetched_for_every_site(session):
 
 
 @respx.mock
+def test_a_field_labelled_as_nothing_a_site_holds_blocks_every_site(session):
+    a = _site(session)
+    b = _site2(session)
+    _opportunity(session, "https://ok.com/submit")
+    session.commit()
+    # the name hints at contact data, but the label says it is a quiz
+    form = SUBMIT_FORM.replace(
+        "</form>", '<label for="ia_contact_challenge">What is 3 + 4?</label>'
+                   '<input id="ia_contact_challenge" name="ia_contact_challenge" required></form>')
+    get = respx.get("https://ok.com/submit").mock(return_value=httpx.Response(200, text=form))
+
+    runner.run(session, limit=5, dry_run=False, site_id=a.id)
+    row = session.scalars(select(Submission)).one()
+    assert row.blockers == ["unfilled:-"]
+    assert get.call_count == 1
+    assert runner.queue_for_site(session, b, 10) == []
+
+
+@respx.mock
 def test_a_directory_that_rejected_two_sites_gets_no_more_forms(session):
     _site(session)
     _site2(session)

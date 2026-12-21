@@ -29,7 +29,7 @@ from app.db.models import (
     SUB_SUBMITTED,
 )
 from app.submitter import fit
-from app.submitter.field_map import SiteData, build_payload
+from app.submitter.field_map import SiteData, build_payload, classify_field
 from app.submitter.form_detect import (
     BLOCK_CAPTCHA,
     BLOCK_EMAIL_VERIFY,
@@ -60,6 +60,9 @@ FAILURE_TEXT = (
     "error occurred", "not accepted", "was rejected", "invalid email",
     "please enter", "must be filled", "invalid captcha", "incorrect code",
 )
+
+
+UNFILLED = "unfilled:"   # blocker prefix: a required field and the data it needs
 
 
 @dataclass
@@ -132,6 +135,10 @@ def submit_one(
             detail=f"required fields we cannot fill: {', '.join(unmapped[:6])}",
             fields_sent=payload,
             method=form.method,
+            # what each field would have needed ("-" = nothing a site holds),
+            # so the queue can tell a site gap from a form no site can fill
+            blockers=[f"{UNFILLED}{classify_field(n, form.field_meta.get(n, {})) or '-'}"
+                      for n in unmapped],
         )
     if not any(re.search(r"(url|site|link|web)", k, re.I) for k in payload):
         return SubmitResult(

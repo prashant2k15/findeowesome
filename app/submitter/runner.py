@@ -108,26 +108,32 @@ def _nobody_fills(field: str, have: set[str]) -> bool:
     return key not in have
 
 
-def unfillable_everywhere(session: Session) -> list[str]:
-    """Recorded 'required fields we cannot fill' details none of your sites can fill.
+def unfillable_everywhere(session: Session) -> list[int]:
+    """Opportunities whose form has a required field none of your sites can fill.
 
     Every site sees the same form, so one required field that no site record
     has a value for (a password, a phone when no site has one, a tool_name)
     fails the form for all of them.
     """
     have = _filled_by_some_site(session)
-    details = session.scalars(
-        select(Submission.detail).distinct().where(
+    rows = session.execute(
+        select(Submission.opportunity_id, Submission.detail, Submission.blockers).distinct().where(
             Submission.status == SUB_FAILED,
             Submission.attempts == 0,
             Submission.detail.like(_MISSING_PREFIX + "%"),
         )
     )
-    return [
-        d for d in details
-        if any(_nobody_fills(f.strip(), have)
-               for f in d[len(_MISSING_PREFIX):].split(",") if f.strip())
-    ]
+    out: set[int] = set()
+    for opp_id, detail, blockers in rows:
+        needs = [b[len(engine.UNFILLED):] for b in (blockers or [])
+                 if isinstance(b, str) and b.startswith(engine.UNFILLED)]
+        if needs:                    # recorded with the key each field maps to
+            if any(k == "-" or k not in have for k in needs):
+                out.add(opp_id)
+        elif any(_nobody_fills(f.strip(), have)        # older rows: field names only
+                 for f in detail[len(_MISSING_PREFIX):].split(",") if f.strip()):
+            out.add(opp_id)
+    return sorted(out)
 
 
 def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Opportunity]:
@@ -173,7 +179,7 @@ def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Oppor
                  Submission.attempted_at >= utcnow() - timedelta(days=14)),
             and_(pre_send, Submission.detail.like("TooManyRedirects%")),
             and_(pre_send, Submission.detail == "form has no field that accepts a website URL"),
-            and_(pre_send, Submission.detail.in_(unfillable_everywhere(session))),
+            Submission.opportunity_id.in_(unfillable_everywhere(session)),
             down_lately,
         )
     )
