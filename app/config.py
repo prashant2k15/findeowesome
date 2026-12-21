@@ -27,6 +27,11 @@ class Settings(BaseSettings):
 
     github_token: str = ""
 
+    # `blf site discover-local`: your site builds, <dir>/<batch>/<domain>/index.html,
+    # and ';'-separated globs of .xlsx/.csv/.txt files that list your domains
+    local_sites_dir: str = ""
+    local_site_lists: str = ""
+
     metrics_provider: str = "openpagerank"
     openpagerank_api_key: str = ""
     dataforseo_login: str = ""

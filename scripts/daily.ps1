@@ -5,6 +5,7 @@
 #   submit --live   -> directory forms, capped per site and per directory
 #                      (first, so it runs at the same time every day)
 #   find-listings   -> look for approved directory listings
+#   new sites       -> register your new live sites (LOCAL_SITES_DIR / LOCAL_SITE_LISTS)
 #   instant run     -> new site-report links (only untried pairs)
 #   discover/harvest/check -> new directories (only with GITHUB_TOKEN set)
 #   backlinks-report -> exports/backlinks_report.csv
@@ -50,6 +51,7 @@ if ((Get-Date).DayOfWeek -eq 'Monday') { Invoke-Step 'instant sync' @('instant',
 Invoke-Step 'instant verify' @('instant', 'verify', '--max-age-hours', '168') 'instant'
 Invoke-Step 'submit' @('submit', 'run', '--live', '--limit', '30') 'submit'
 Invoke-Step 'find listings' @('link', 'find-listings')
+Invoke-Step 'new sites' @('site', 'discover-local')
 Invoke-Step 'instant run' @('instant', 'run', '--workers', '150', '--batch', '50') 'instant'
 
 $envFile = Join-Path $root '.env'

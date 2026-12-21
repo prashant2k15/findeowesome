@@ -592,6 +592,31 @@ def cmd_site_import(path: str = typer.Argument(..., help="YAML file, see config/
     console.print(f"[green]{added} site(s) registered[/green]")
 
 
+@site_app.command("discover-local")
+def cmd_site_discover_local(
+    root: str = typer.Option(None, "--root",
+                             help="site builds: <root>/<batch>/<domain>/index.html (default LOCAL_SITES_DIR)"),
+    lists: str = typer.Option(None, "--lists",
+                              help="';'-separated globs of domain lists (default LOCAL_SITE_LISTS)"),
+    workers: int = typer.Option(16, "--workers", help="homepages fetched at once"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="only show what would be added"),
+) -> None:
+    """Register your new live sites found in a local folder of site builds."""
+    from app.config import settings
+    from app.sites.local_discovery import discover
+
+    root = root or settings.local_sites_dir or None
+    patterns = [p.strip() for p in (lists or settings.local_site_lists or "").split(";") if p.strip()]
+    if not root and not patterns:
+        console.print("[yellow]LOCAL_SITES_DIR / LOCAL_SITE_LISTS not set - nothing to scan[/yellow]")
+        return
+    with session_scope() as s:
+        rep = discover(s, root, patterns, workers=workers, dry_run=dry_run)
+    console.print({"added": len(rep["added"]), **rep["stats"], "new_products": rep["new_products"]})
+    for d in rep["added"][:100]:
+        console.print(f"  + {d}")
+
+
 @site_app.command("list")
 def cmd_site_list() -> None:
     """Show your registered sites."""

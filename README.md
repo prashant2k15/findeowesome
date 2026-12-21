@@ -142,6 +142,15 @@ powershell -ExecutionPolicy Bypass -File scripts\install-daily-task.ps1   # dail
 Unregister-ScheduledTask -TaskName 'BLF daily' -Confirm:$false             # remove
 ```
 
+New sites are picked up by themselves when `LOCAL_SITES_DIR` points at your
+site builds (`<dir>/<batch>/<domain>/index.html`) and/or `LOCAL_SITE_LISTS`
+holds `;`-separated globs of `.xlsx`/`.csv`/`.txt` files listing your domains.
+`blf site discover-local` (part of the daily cycle) registers a domain only
+when its live homepage answers 200 on that domain and its title is the one in
+the local `index.html`, or, with no local folder, names a product you already
+have. Affiliate/vendor lists and hosting placeholder pages are ignored. Use
+`--dry-run` to see what it would add.
+
 A second copy of the tool on the same machine (another folder, its own
 `.venv`, `.env` and `data/`) needs its own task name, or it replaces the
 first copy's task:
