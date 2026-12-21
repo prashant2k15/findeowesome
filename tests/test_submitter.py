@@ -19,6 +19,7 @@ from app.db.models import (
     Base,
     Opportunity,
     Submission,
+    utcnow,
     TargetSite,
 )
 from app.submitter import engine as sub_engine
@@ -563,6 +564,26 @@ def test_a_field_labelled_as_nothing_a_site_holds_blocks_every_site(session):
     assert row.blockers == ["unfilled:-"]
     assert get.call_count == 1
     assert runner.queue_for_site(session, b, 10) == []
+
+
+def test_yesterdays_cycle_does_not_use_up_todays_caps(session):
+    site = _site(session)
+    o = _opportunity(session, "https://dir-a.com/submit")
+    now = utcnow()
+    session.add(Submission(opportunity_id=o.id, target_site_id=site.id, submit_url=o.url,
+                           status=SUB_SUBMITTED, attempts=1,
+                           attempted_at=now - timedelta(hours=23)))   # yesterday's run, a bit later
+    session.commit()
+    assert runner.submitted_today(session, site.id) == 0
+    assert runner._directory_load_today(session) == {}
+
+    o2 = _opportunity(session, "https://dir-a.com/add")
+    session.add(Submission(opportunity_id=o2.id, target_site_id=site.id, submit_url=o2.url,
+                           status=SUB_SUBMITTED, attempts=1,
+                           attempted_at=now - timedelta(hours=2)))    # earlier today
+    session.commit()
+    assert runner.submitted_today(session, site.id) == 1
+    assert runner._directory_load_today(session) == {"dir-a.com": 1}
 
 
 @respx.mock

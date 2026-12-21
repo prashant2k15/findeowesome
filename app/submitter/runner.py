@@ -76,6 +76,12 @@ SITE_DATA_HINTS = ("mail", "owner", "contact", "pass", "user", "login", "phone",
                    "mobile", "company", "business", "organi", "city", "town", "address",
                    "zip", "postal", "country", "keyword")
 
+# The "day" behind every daily cap. Shorter than 24h on purpose: a cycle that
+# runs once a day starts a little earlier or later each time, and with a full
+# 24h window yesterday's forms would still count and today's run would send
+# nothing. Two runs on the same day still share one cap.
+CAP_WINDOW = timedelta(hours=20)
+
 # a page that timed out, refused the connection or answered 5xx/429 for one of
 # your sites is not fetched for the others for this long
 SHARED_TRANSIENT_HOURS = 12
@@ -143,8 +149,8 @@ def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Oppor
     what would be sent, so a later live run must still be able to work it.
     """
     # A temporary failure before anything was sent (timeout, 5xx, 429) is
-    # retried a day later; everything else this site saw is final for it.
-    retry_after = utcnow() - timedelta(days=1)
+    # retried on the next day's run; everything else this site saw is final.
+    retry_after = utcnow() - CAP_WINDOW
     transient = and_(
         Submission.status == SUB_FAILED,
         Submission.attempts == 0,
@@ -220,8 +226,8 @@ def queue_for_site(session: Session, site: TargetSite, limit: int) -> list[Oppor
 
 
 def submitted_today(session: Session, site_id: int) -> int:
-    """Forms actually sent for this site in the last 24h (skips are free)."""
-    since = utcnow() - timedelta(days=1)
+    """Forms actually sent for this site today (skips are free)."""
+    since = utcnow() - CAP_WINDOW
     return (
         session.scalar(
             select(func.count(Submission.id)).where(
@@ -392,13 +398,13 @@ def _drop_before_fetch(session: Session, queue, site, posted_hosts, directory_lo
 
 
 def _directory_load_today(session: Session) -> dict[str, int]:
-    """Forms sent to each directory in the last 24h, all sites together.
+    """Forms sent to each directory today, all sites together.
 
     A directory whose last POST_FAIL_SITES forms today were all turned down
     (typically a per-IP daily limit after a few accepted ones) counts as full
     for the day: it gets tomorrow's forms, not more rejected ones today.
     """
-    since = utcnow() - timedelta(days=1)
+    since = utcnow() - CAP_WINDOW
     load: dict[str, int] = {}
     recent: dict[str, list[str]] = {}
     for url, status in session.execute(

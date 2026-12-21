@@ -2,9 +2,10 @@
 # Register it once with scripts/install-daily-task.ps1; logs go to data/logs/.
 #
 #   instant verify  -> re-check links not checked for a week
-#   instant run     -> new site-report links (only untried pairs)
 #   submit --live   -> directory forms, capped per site and per directory
+#                      (first, so it runs at the same time every day)
 #   find-listings   -> look for approved directory listings
+#   instant run     -> new site-report links (only untried pairs)
 #   discover/harvest/check -> new directories (only with GITHUB_TOKEN set)
 #   backlinks-report -> exports/backlinks_report.csv
 $ErrorActionPreference = 'Continue'
@@ -41,9 +42,9 @@ function Invoke-Step([string]$name, [string[]]$cliArgs, [string]$guard = '') {
 
 if ((Get-Date).DayOfWeek -eq 'Monday') { Invoke-Step 'instant sync' @('instant', 'sync') 'instant' }
 Invoke-Step 'instant verify' @('instant', 'verify', '--max-age-hours', '168') 'instant'
-Invoke-Step 'instant run' @('instant', 'run', '--workers', '150', '--batch', '50') 'instant'
 Invoke-Step 'submit' @('submit', 'run', '--live', '--limit', '30') 'submit'
 Invoke-Step 'find listings' @('link', 'find-listings')
+Invoke-Step 'instant run' @('instant', 'run', '--workers', '150', '--batch', '50') 'instant'
 
 $envFile = Join-Path $root '.env'
 $hasToken = (Test-Path $envFile) -and (Select-String -Path $envFile -Pattern '^GITHUB_TOKEN=\S+' -Quiet)
