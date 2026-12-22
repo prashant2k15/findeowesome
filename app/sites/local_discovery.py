@@ -35,6 +35,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.db.models import TargetSite
 from app.instant.templates import site_root
 
@@ -276,8 +277,11 @@ def discover(
             continue
         n = norm(found.title)
         profile = profiles.get(n)
-        # directory forms: a product you have no site of yet, its first site only
-        directories = profile is None and n not in directory_given
+        # directory forms: by default a product you have no site of yet, its
+        # first site only; DISCOVER_DIRECTORIES=all gives every new site them
+        # (user, 2026-12-22: "sare domain ka backlink banaw")
+        directories = settings.discover_directories == "all" or (
+            profile is None and n not in directory_given)
         if directories:
             directory_given[n] = found.title
         if not dry_run:

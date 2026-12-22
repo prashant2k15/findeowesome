@@ -20,6 +20,13 @@ def session():
     s.close()
 
 
+@pytest.fixture(autouse=True)
+def _default_directory_rule(monkeypatch):
+    # the tests pin the default; the laptop's .env may say DISCOVER_DIRECTORIES=all
+    from app.config import settings
+    monkeypatch.setattr(settings, "discover_directories", "first")
+
+
 def _page(title, desc="A daily gummy for energy, stamina and everyday vitality support."):
     return (f"<html><head><title>{title}</title>"
             f'<meta name="description" content="{desc}"></head><body>hi</body></html>')
@@ -164,3 +171,15 @@ def test_a_hosting_placeholder_is_never_a_product(session, tmp_path):
     rep = ld.discover(session, None, [str(lst)], client=_client())
     assert rep["added"] == []
     assert rep["stats"]["hosting placeholder page"] == 2
+
+
+@respx.mock
+def test_discover_directories_all_gives_every_new_site_directory_forms(session, tmp_path, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "discover_directories", "all")
+    for d in ("brandnew-a.com", "brandnew-b.com"):
+        _build(tmp_path, "b1", d, "BrandNew | Joint Support")
+        respx.get(f"https://{d}/").mock(return_value=httpx.Response(200, text=_page("BrandNew | Joint Support")))
+
+    ld.discover(session, str(tmp_path), client=_client())
+    assert [s.directories for s in session.scalars(select(TargetSite))] == [True, True]

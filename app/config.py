@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     # and ';'-separated globs of .xlsx/.csv/.txt files that list your domains
     local_sites_dir: str = ""
     local_site_lists: str = ""
+    # directory forms for sites found by `site discover-local`: "first" = a new
+    # product's first site only, "all" = every new site
+    discover_directories: str = "first"
 
     metrics_provider: str = "openpagerank"
     openpagerank_api_key: str = ""
