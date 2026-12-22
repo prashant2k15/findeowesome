@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import queue
 import re
 import threading
 import time
@@ -61,6 +62,8 @@ HOST_DOWN_AFTER = 2
 # consecutive timeouts / 5xx from one host before the rest of its pages wait
 # for a later run (not burnt: a busy host is usually fine again tomorrow)
 HOST_SLOW_AFTER = 3
+# returned by a page job started after the run's time budget: nothing is recorded
+DEADLINE = object()
 
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -247,6 +250,55 @@ def is_permanent(res: PageResult) -> bool:
 
 
 # --- the run --------------------------------------------------------------
+class _Completer:
+    """Run page jobs, yield (site_id, result or the exception) as each finishes.
+
+    pooled (default): one pool task per page; the per-host throttle keeps one
+    request per host in flight, and a job waiting for its host holds a thread.
+    per_host (slow lane): one task per host working its pages in order, so a
+    host paused for a cooldown blocks only its own thread, never the pool.
+    """
+
+    def __init__(self, jobs: list, work, workers: int, per_host: bool = False) -> None:
+        self.jobs, self.work, self.per_host = jobs, work, per_host
+        self.groups: dict[str, list] = {}
+        if per_host:
+            for j in jobs:
+                self.groups.setdefault((urlsplit(j[3]).hostname or "").lower(), []).append(j)
+            workers = min(workers, len(self.groups))
+        self.pool = ThreadPoolExecutor(max_workers=max(1, workers))
+
+    def __enter__(self):
+        return self._pooled() if not self.per_host else self._by_host()
+
+    def __exit__(self, *exc) -> bool:
+        self.pool.shutdown(wait=True)
+        return False
+
+    def _pooled(self):
+        futures = {self.pool.submit(self.work, *j): j[0] for j in self.jobs}
+        for fut in as_completed(futures):
+            try:
+                yield futures[fut], fut.result()
+            except Exception as exc:
+                yield futures[fut], exc
+
+    def _by_host(self):
+        results: queue.Queue = queue.Queue()
+
+        def run_host(host_jobs: list) -> None:
+            for j in host_jobs:
+                try:
+                    results.put((j[0], self.work(*j)))
+                except Exception as exc:
+                    results.put((j[0], exc))
+
+        for host_jobs in self.groups.values():
+            self.pool.submit(run_host, host_jobs)
+        for _ in range(len(self.jobs)):
+            yield results.get()
+
+
 def _queue(session: Session, site: TargetSite, limit: int | None) -> list[LinkTemplate]:
     done = select(InstantAttempt.template_id).where(InstantAttempt.target_site_id == site.id)
     stmt = (
@@ -275,7 +327,23 @@ def run(
     learn_after: int = 2,
     commit_every: int = 1,
     sites_per_batch: int = 1,
+    proven_only: bool = False,
+    delay: float | None = None,
+    cooldown: float = 0.0,
+    max_cooldowns: int = 0,
+    minutes: float | None = None,
 ) -> dict:
+    """One pass over every enabled site's untried (site, template) pairs.
+
+    Slow lane (proven_only + delay + cooldown): busy report hosts (429s, 403
+    walls, timeouts) trip the per-run breaker after HOST_SLOW_AFTER errors and
+    their pairs wait for "a later run" -- which trips them again, so ~25k pairs
+    sat in retry_later every day (2026-12-22). With a cooldown, a tripped host
+    is paused for `cooldown` seconds and then tried again (up to
+    `max_cooldowns` times per host) instead of being given up for the run.
+    `minutes` stops starting new pages after that long; the rest are left
+    untouched for the next run (nothing is recorded for them).
+    """
     stmt = select(TargetSite).where(TargetSite.enabled.is_(True))
     if site_id:
         stmt = stmt.where(TargetSite.id == site_id)
@@ -284,7 +352,8 @@ def run(
     if not sites:
         return summary
 
-    throttle = DomainThrottle(settings.per_domain_delay)
+    throttle = DomainThrottle(settings.per_domain_delay if delay is None else delay)
+    stop_at = time.monotonic() + minutes * 60 if minutes else None
     headers = {
         "User-Agent": settings.submitter_user_agent or BROWSER_UA,
         "Accept": "text/html,application/xhtml+xml",
@@ -301,23 +370,48 @@ def run(
         # run, its remaining templates are not each made to wait for a timeout
         host_down: dict[str, int] = {}
         host_slow: dict[str, int] = {}     # consecutive timeouts / 5xx
+        host_cooled: dict[str, int] = {}   # cooldowns used per host (slow lane)
+        host_resume: dict[str, float] = {} # monotonic time a cooled host may go again
         host_guard = threading.Lock()
 
         # (site id, report site) pairs that already gave a link in this run
         linked_here: set[tuple[int, str]] = set()
 
+        def slow_tripped(host: str) -> bool:
+            """Caller holds host_guard. A slow host either cools down (slow
+            lane) or stays tripped for the rest of the run."""
+            if host_slow.get(host, 0) < HOST_SLOW_AFTER:
+                return False
+            if cooldown > 0 and host_cooled.get(host, 0) < max_cooldowns:
+                host_cooled[host] = host_cooled.get(host, 0) + 1
+                host_slow[host] = 0
+                host_resume[host] = time.monotonic() + cooldown
+                log.info("instant: %s refusing us - pause %ds (cooldown %d/%d)",
+                         host, int(cooldown), host_cooled[host], max_cooldowns)
+                return False
+            return True
+
         def work(site_id: int, tpl_id: int, template: str, page: str, domain: str):
             host = (urlsplit(page).hostname or "").lower()
             key = (site_id, root_domain(host))
+            if stop_at and time.monotonic() > stop_at:
+                return tpl_id, page, DEADLINE
             with host_guard:
                 if host_down.get(host, 0) >= HOST_DOWN_AFTER:
                     return tpl_id, page, PageResult(IA_ERROR, detail="ConnectError: host down in this run")
-                if host_slow.get(host, 0) >= HOST_SLOW_AFTER:
+                if slow_tripped(host):
                     return tpl_id, page, PageResult(IA_ERROR, detail="ReadTimeout: host failing in this run")
             if not robots.allowed(page):
                 return tpl_id, page, PageResult(IA_ROBOTS, detail="robots.txt disallows")
             lock = throttle.acquire(host)
             try:
+                # a cooled-down host: this job holds the host's only slot, so
+                # sleeping here pauses just that host
+                wait = host_resume.get(host, 0.0) - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+                if stop_at and time.monotonic() > stop_at:
+                    return tpl_id, page, DEADLINE
                 # re-check: the host may have tripped while this job waited
                 # for its turn (dozens of its pages can be queued behind it)
                 with host_guard:
@@ -325,10 +419,13 @@ def run(
                         return tpl_id, page, None     # same report site, already linked
                     if host_down.get(host, 0) >= HOST_DOWN_AFTER:
                         tripped = PageResult(IA_ERROR, detail="ConnectError: host down in this run")
-                    elif host_slow.get(host, 0) >= HOST_SLOW_AFTER:
+                    elif slow_tripped(host):
                         tripped = PageResult(IA_ERROR, detail="ReadTimeout: host failing in this run")
                     else:
                         tripped = None
+                if tripped is None and host_resume.get(host, 0.0) > time.monotonic():
+                    # cooldown just started by slow_tripped(): wait it out here
+                    time.sleep(max(0.0, host_resume[host] - time.monotonic()))
                 res = tripped or check_page(client, page, domain)
             finally:
                 throttle.release(host, lock)
@@ -359,6 +456,8 @@ def run(
                 domain = site_root(site.url)
                 queue = _queue(session, site, limit)
                 for t in queue:
+                    if proven_only and t.status != TPL_WORKS:
+                        continue
                     if t.status == TPL_UNTESTED:
                         # an unproven template is tried on `learn_after` sites
                         # first; only once it links do the other sites get it
@@ -371,20 +470,22 @@ def run(
             log.info("instant: sites %d-%d of %d - %d pages to try",
                      start + 1, start + len(chunk), len(sites), len(jobs))
 
-            with ThreadPoolExecutor(max_workers=workers or settings.checker_concurrency) as pool:
-                # handle each page as soon as it answers: one slow host must
-                # not hold every other result (and the DB commit) hostage
-                futures = {pool.submit(work, *j): j[0] for j in jobs}
-                for fut in as_completed(futures):
-                    site = site_of[futures[fut]]
-                    try:
-                        tpl_id, page, res = fut.result()
-                    except Exception as exc:  # never lose the run to one page
-                        log.warning("instant page crashed: %s", exc)
+            # handle each page as soon as it answers: one slow host must
+            # not hold every other result (and the DB commit) hostage
+            with _Completer(jobs, work, workers or settings.checker_concurrency,
+                            per_host=cooldown > 0) as done:
+                for sid, out in done:
+                    site = site_of[sid]
+                    if isinstance(out, Exception):  # never lose the run to one page
+                        log.warning("instant page crashed: %s", out)
                         continue
+                    tpl_id, page, res = out
                     tpl = tpls[tpl_id]
                     if res is None:
                         summary["same_page_skipped"] = summary.get("same_page_skipped", 0) + 1
+                        continue
+                    if res is DEADLINE:
+                        summary["left_for_next_run"] = summary.get("left_for_next_run", 0) + 1
                         continue
                     if res.status == IA_ERROR and tpl.links > 0:
                         # a template that is known to work just failed: do not

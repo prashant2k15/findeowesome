@@ -348,3 +348,46 @@ def test_load_source_with_sample_domain_objects():
     text = '[{"url": "http://stats.example/h4link.duckdns.org"}, {"url": "http://w.example/?d=h4link.duckdns.org"}]'
     assert runner.load_source(text, "h4link.duckdns.org") == [
         "http://stats.example/{{DOMAIN}}", "http://w.example/?d={{DOMAIN}}"]
+
+
+# --- slow lane (2026-12-22: ~25k pairs sat in retry_later behind busy hosts) --
+@respx.mock
+def test_slow_lane_pauses_a_refusing_host_and_tries_it_again(session):
+    for i in range(6):
+        _site(session, f"https://s{i}.com/", f"s{i}.com")
+    session.add(LinkTemplate(template="https://busy.example/www/{{DOMAIN}}", host="busy.example",
+                             status=TPL_WORKS, links=5))
+    session.commit()
+    respx.get(url__regex=r".*/robots\.txt").mock(return_value=httpx.Response(404))
+    calls = {"n": 0}
+
+    def answer(request):
+        calls["n"] += 1      # refuses the first 3 pages, then is fine again
+        if calls["n"] <= runner.HOST_SLOW_AFTER:
+            return httpx.Response(429)
+        return httpx.Response(200, text=f'<a href="https://{request.url.path.split("/")[-1]}/">x</a>')
+
+    respx.get(url__regex=r"https://busy\.example/www/.*").mock(side_effect=answer)
+    summary = runner.run(session, workers=4, sites_per_batch=6, proven_only=True,
+                         delay=0, cooldown=0.01, max_cooldowns=1)
+    assert summary["linked"] == 6 - runner.HOST_SLOW_AFTER   # pages after the pause linked
+    assert summary["retry_later"] == runner.HOST_SLOW_AFTER  # the refused ones are not burnt
+
+
+@respx.mock
+def test_slow_lane_skips_untested_templates_and_stops_at_its_deadline(session):
+    _site(session)
+    session.add_all([
+        LinkTemplate(template="https://new.example/www/{{DOMAIN}}", host="new.example"),
+        LinkTemplate(template="https://good.example/www/{{DOMAIN}}", host="good.example",
+                     status=TPL_WORKS, links=2),
+    ])
+    session.commit()
+    respx.get(url__regex=r".*/robots\.txt").mock(return_value=httpx.Response(404))
+    new = respx.get("https://new.example/www/mine.com").mock(return_value=httpx.Response(200))
+    good = respx.get("https://good.example/www/mine.com").mock(return_value=httpx.Response(200))
+
+    summary = runner.run(session, workers=2, proven_only=True, minutes=-1)
+    assert new.call_count == 0 and good.call_count == 0
+    assert summary["left_for_next_run"] == 1
+    assert session.execute(select(InstantAttempt)).first() is None   # nothing recorded

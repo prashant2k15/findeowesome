@@ -766,13 +766,27 @@ def cmd_instant_run(
     workers: int = typer.Option(None, help="parallel requests (different hosts)"),
     learn_after: int = typer.Option(2, help="retire a template after N sites with no link"),
     batch: int = typer.Option(1, help="sites worked together in one pool (big portfolios: 20+)"),
+    slow: bool = typer.Option(False, "--slow", help="slow lane: only proven templates, one thread per "
+                              "host, 6s gap, a host that refuses us is paused 5 min (up to 6x) "
+                              "instead of given up, stops after 4h"),
+    delay: float = typer.Option(None, help="seconds between requests to one host (default PER_DOMAIN_DELAY)"),
+    cooldown: float = typer.Option(None, help="pause a refusing host this many seconds, then retry it"),
+    max_cooldowns: int = typer.Option(None, help="cooldowns allowed per host per run"),
+    minutes: float = typer.Option(None, help="stop starting new pages after this many minutes"),
 ) -> None:
     """Request every template page for your sites and keep the ones that link back."""
     from app.instant.runner import run
 
+    if slow:
+        delay = 6.0 if delay is None else delay
+        cooldown = 300.0 if cooldown is None else cooldown
+        max_cooldowns = 6 if max_cooldowns is None else max_cooldowns
+        minutes = 240.0 if minutes is None else minutes
     with session_scope() as s:
         summary = run(s, site_id=site_id, limit=limit, workers=workers,
-                      learn_after=learn_after, sites_per_batch=batch)
+                      learn_after=learn_after, sites_per_batch=batch, proven_only=slow,
+                      delay=delay, cooldown=cooldown or 0.0, max_cooldowns=max_cooldowns or 0,
+                      minutes=minutes)
     console.print(summary)
 
 
