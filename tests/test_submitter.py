@@ -693,3 +693,26 @@ def test_one_directory_gets_at_most_its_daily_share_across_sites(session, monkey
     assert post.call_count == 1 and summary.get("deferred") == 1
     # site 1: preview GET + fresh GET before the POST; site 2 is not fetched
     assert get.call_count == 2
+
+
+def test_priority_domains_go_first_then_the_least_served_sites(session, tmp_path, monkeypatch):
+    sites = [TargetSite(url=f"https://s{i}.com", domain=f"s{i}.com", title=f"S{i}", daily_limit=10)
+             for i in range(4)]
+    session.add_all(sites)
+    session.flush()
+    opps = [_opportunity(session, f"https://dir{i}.example/add") for i in range(3)]
+    for o in opps:       # s0 has been served three times, s1 once, s2/s3 never
+        session.add(Submission(opportunity_id=o.id, target_site_id=sites[0].id, submit_url=o.url,
+                               status=SUB_SUBMITTED))
+    session.add(Submission(opportunity_id=opps[0].id, target_site_id=sites[1].id, submit_url=opps[0].url,
+                           status=SUB_SUBMITTED))
+    session.flush()
+    prio = tmp_path / "prio.txt"
+    prio.write_text("# my list\nwww.s3.com\n", encoding="utf-8")
+    monkeypatch.setattr(runner.settings, "submit_priority_domains", str(prio))
+
+    order = [s.domain for s in runner.order_sites(session, sites)]
+    assert order == ["s3.com", "s2.com", "s1.com", "s0.com"]
+
+    monkeypatch.setattr(runner.settings, "submit_priority_domains", "")
+    assert [s.domain for s in runner.order_sites(session, sites)][0] == "s2.com"

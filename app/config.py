@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     # forms sent to ONE directory per 24h across all your sites: many sites
     # arriving at once at the same directory looks like (and is treated as) spam
     submitter_per_directory_daily: int = 10
+    # a text file of domains (one per line) whose sites get directory forms first;
+    # every other site follows, the ones with the fewest submissions first
+    submit_priority_domains: str = ""
     # regex of niches your sites do not belong in (empty = built-in default)
     submitter_offtopic: str = ""
     # only list on pages that call themselves a general directory / add-url page

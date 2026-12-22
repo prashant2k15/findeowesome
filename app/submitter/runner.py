@@ -14,6 +14,7 @@ actually appear?
 from __future__ import annotations
 
 import logging
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from urllib.parse import urlsplit
@@ -240,6 +241,31 @@ def submitted_today(session: Session, site_id: int) -> int:
     )
 
 
+def priority_domains() -> set[str]:
+    """Domains from SUBMIT_PRIORITY_DOMAINS (one per line, # comments ok)."""
+    path = settings.submit_priority_domains
+    if not path or not os.path.exists(path):
+        return set()
+    with open(path, encoding="utf-8-sig") as fh:
+        return {ln.strip().lower().removeprefix("www.") for ln in fh
+                if ln.strip() and not ln.lstrip().startswith("#")}
+
+
+def order_sites(session: Session, sites: list[TargetSite]) -> list[TargetSite]:
+    """Who gets the day's directory slots first.
+
+    The per-directory daily caps are shared by every site, and with thousands
+    of sites in id order the same first few hundred took every slot
+    (2026-12-22). Priority domains go first; then the sites with the fewest
+    submissions so far, so every site gets its turn."""
+    prio = priority_domains()
+    done = dict(session.execute(
+        select(Submission.target_site_id, func.count(Submission.id)).group_by(Submission.target_site_id)
+    ).all())
+    return sorted(sites, key=lambda s: ((s.domain or "").lower().removeprefix("www.") not in prio,
+                                        done.get(s.id, 0), s.id))
+
+
 def run(
     session: Session,
     limit: int | None = None,
@@ -254,7 +280,7 @@ def run(
     stmt = select(TargetSite).where(TargetSite.enabled.is_(True), TargetSite.directories.is_(True))
     if site_id:
         stmt = stmt.where(TargetSite.id == site_id)
-    sites = list(session.execute(stmt).scalars())
+    sites = order_sites(session, list(session.execute(stmt).scalars()))
 
     summary: dict[str, int] = {"attempted": 0}
     if not sites:
