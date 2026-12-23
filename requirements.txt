@@ -24,6 +24,8 @@ jinja2==3.1.5
 typer==0.27.2
 click==8.5.0
 rich==13.9.4
+# browser lane (blf instant browser): JavaScript report pages
+playwright==1.58.0
 
 # --- tests ---
 pytest==8.3.4

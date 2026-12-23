@@ -790,6 +790,27 @@ def cmd_instant_run(
     console.print(summary)
 
 
+@instant_app.command("browser")
+def cmd_instant_browser(
+    mark: str = typer.Option(None, help="template ids (comma-separated) to hand to the browser lane "
+                             "first: pages that draw their link with JavaScript"),
+    workers: int = typer.Option(None, help="pages rendered at once (default BROWSER_WORKERS)"),
+    minutes: float = typer.Option(None, help="stop starting new pages after this many minutes"),
+    batch: int = typer.Option(100, help="sites worked together"),
+    delay: float = typer.Option(None, help="seconds between pages of one host (default PER_DOMAIN_DELAY)"),
+) -> None:
+    """Render JavaScript report pages in headless Chromium and keep the ones that link back."""
+    from app.instant import browser
+
+    with session_scope() as s:
+        if mark:
+            ids = [int(x) for x in mark.replace(" ", "").split(",") if x]
+            console.print({"marked": browser.mark(s, ids)})
+            s.commit()
+        console.print(browser.run(s, workers=workers, minutes=minutes, sites_per_batch=batch,
+                                  delay=delay))
+
+
 @instant_app.command("verify")
 def cmd_instant_verify(
     max_age_hours: float = typer.Option(None, help="only links not checked for this long"),

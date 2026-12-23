@@ -7,6 +7,8 @@
 #   find-listings   -> look for approved directory listings
 #   new sites       -> register your new live sites (LOCAL_SITES_DIR / LOCAL_SITE_LISTS)
 #   instant run     -> new site-report links (only untried pairs)
+#   instant browser -> report pages that draw their link with JavaScript, rendered
+#                      in headless Chromium (<= 2h; needs playwright + BROWSER_EXECUTABLE)
 #   instant slow    -> the same, but for report hosts that rate-limit us: proven
 #                      templates only, one thread per host, paused + retried (<= 4h)
 #   discover/harvest/check -> new directories (only with GITHUB_TOKEN set)
@@ -55,8 +57,9 @@ Invoke-Step 'instant verify' @('instant', 'verify', '--max-age-hours', '168') 'i
 Invoke-Step 'submit' @('submit', 'run', '--live', '--limit', '30') 'submit'
 Invoke-Step 'find listings' @('link', 'find-listings')
 Invoke-Step 'new sites' @('site', 'discover-local')
-Invoke-Step 'instant run' @('instant', 'run', '--workers', '150', '--batch', '50') 'instant'
-Invoke-Step 'instant slow lane' @('instant', 'run', '--slow', '--batch', '3000', '--workers', '60') 'instant'
+Invoke-Step 'instant run' @('instant', 'run', '--workers', '150', '--batch', '50') 'instant run'
+Invoke-Step 'instant browser' @('instant', 'browser', '--minutes', '120', '--workers', '6') 'instant browser'
+Invoke-Step 'instant slow lane' @('instant', 'run', '--slow', '--batch', '3000', '--workers', '60') 'instant run'
 
 $envFile = Join-Path $root '.env'
 $hasToken = (Test-Path $envFile) -and (Select-String -Path $envFile -Pattern '^GITHUB_TOKEN=\S+' -Quiet)

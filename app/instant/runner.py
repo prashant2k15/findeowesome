@@ -237,11 +237,17 @@ def check_page(client: httpx.Client, url: str, site_domain: str) -> PageResult:
                     break
     except Exception as exc:
         return PageResult(IA_ERROR, detail=f"{type(exc).__name__}: {exc}"[:200])
+    return judge_page(code, final, body.decode("utf-8", "ignore"), site_domain)
 
+
+def judge_page(code: int | None, final: str, html: str, site_domain: str) -> PageResult:
+    """A loaded page (fetched, or rendered by the browser lane): does it link to the site?"""
+    if code is not None and code >= 400:
+        return PageResult(IA_ERROR, code, final, detail=f"HTTP {code}")
     if links_to_site((urlsplit(final).hostname or "").lower(), site_domain):
         return PageResult(IA_REDIRECT, code, final, detail="only redirects to the site")
 
-    found = find_site_link(body.decode("utf-8", "ignore"), final, site_domain)
+    found = find_site_link(html, final, site_domain)
     if not found:
         return PageResult(IA_NOLINK, code, final, detail="page has no link to the site")
     return PageResult(IA_LINKED, code, final, href=found["href"], rel=found["rel"],
@@ -316,20 +322,78 @@ def _queue(session: Session, site: TargetSite, limit: int | None) -> list[LinkTe
     done = select(InstantAttempt.template_id).where(InstantAttempt.target_site_id == site.id)
     stmt = (
         select(LinkTemplate)
-        .where(LinkTemplate.status.in_([TPL_WORKS, TPL_UNTESTED]), LinkTemplate.id.notin_(done))
+        .where(LinkTemplate.status.in_([TPL_WORKS, TPL_UNTESTED]), LinkTemplate.id.notin_(done),
+               # pages that draw their link with JavaScript go to the browser lane
+               LinkTemplate.needs_browser.is_not(True))
         # proven templates first, then untested
         .order_by((LinkTemplate.status == TPL_WORKS).desc(), LinkTemplate.links.desc(), LinkTemplate.id)
     )
-    # One link per report site is the link: the other spellings of its URL
-    # (http/https, www, ?url=x vs ?url=http://x) are the same page.
+    roots = linked_roots(session, site)
+    queue = [t for t in session.execute(stmt).scalars() if root_domain(t.host or "") not in roots]
+    return queue[:limit] if limit else queue
+
+
+def linked_roots(session: Session, site: TargetSite) -> set[str]:
+    """Report sites that already link to this site.
+
+    One link per report site is the link: the other spellings of its URL
+    (http/https, www, ?url=x vs ?url=http://x) are the same page.
+    """
     linked = set(session.execute(
         select(LinkTemplate.host)
         .join(InstantAttempt, InstantAttempt.template_id == LinkTemplate.id)
         .where(InstantAttempt.target_site_id == site.id, InstantAttempt.status == IA_LINKED)
     ).scalars())
-    linked_roots = {root_domain(h) for h in linked if h}
-    queue = [t for t in session.execute(stmt).scalars() if root_domain(t.host or "") not in linked_roots]
-    return queue[:limit] if limit else queue
+    return {root_domain(h) for h in linked if h}
+
+
+def record_result(session: Session, summary: dict, tpl: LinkTemplate, site: TargetSite,
+                  page: str, res: PageResult, learn_after: int) -> bool:
+    """Store one page result: the attempt, what the template learnt, the backlink.
+
+    Returns False when nothing was stored (a proven template failing is tried
+    again by a later run instead of burning the pair).
+    """
+    if res.status == IA_ERROR and tpl.links > 0:
+        # a template that is known to work just failed: do not
+        # burn this pair, a later run tries it again
+        summary["retry_later"] = summary.get("retry_later", 0) + 1
+        return False
+    att = InstantAttempt(
+        template_id=tpl.id, target_site_id=site.id, page_url=page[:2048],
+        final_url=(res.final_url or "")[:2048] or None, status=res.status,
+        http_status=res.http_status, link_href=res.href, is_dofollow=res.dofollow,
+        detail=res.detail[:1000] or None,
+    )
+    session.add(att)
+    summary["attempted"] += 1
+    summary[res.status] = summary.get(res.status, 0) + 1
+
+    tpl.tries += 1
+    tpl.last_tried = utcnow()
+    if res.status == IA_LINKED:
+        tpl.links += 1
+        tpl.dofollow_links += int(bool(res.dofollow))
+        tpl.status = TPL_WORKS
+        summary["dofollow"] += int(bool(res.dofollow))
+        link = add_backlink(session, res.final_url or page, res.href,
+                            anchor=site.title, project=f"instant:{site.domain}"[:64],
+                            notes=f"instant template #{tpl.id}")
+        if link is not None:
+            link.status = LINK_LIVE
+            link.http_status = res.http_status
+            link.is_dofollow = res.dofollow
+            link.rel = (res.rel or None) and res.rel[:128]
+            link.anchor_found = res.anchor or None
+            link.first_seen_live = link.first_seen_live or utcnow()
+            link.last_checked = utcnow()
+            link.check_count = (link.check_count or 0) + 1
+            session.flush()
+            att.backlink_id = link.id
+    elif tpl.links == 0 and (tpl.tries >= learn_after or is_permanent(res)):
+        tpl.status = TPL_NOLINK if res.status == IA_NOLINK else TPL_DEAD
+    session.flush()
+    return True
 
 
 def run(
@@ -500,44 +564,8 @@ def run(
                     if res is DEADLINE:
                         summary["left_for_next_run"] = summary.get("left_for_next_run", 0) + 1
                         continue
-                    if res.status == IA_ERROR and tpl.links > 0:
-                        # a template that is known to work just failed: do not
-                        # burn this pair, a later run tries it again
-                        summary["retry_later"] = summary.get("retry_later", 0) + 1
+                    if not record_result(session, summary, tpl, site, page, res, learn_after):
                         continue
-                    att = InstantAttempt(
-                        template_id=tpl_id, target_site_id=site.id, page_url=page[:2048],
-                        final_url=(res.final_url or "")[:2048] or None, status=res.status,
-                        http_status=res.http_status, link_href=res.href, is_dofollow=res.dofollow,
-                        detail=res.detail[:1000] or None,
-                    )
-                    session.add(att)
-                    summary["attempted"] += 1
-                    summary[res.status] = summary.get(res.status, 0) + 1
-
-                    tpl.tries += 1
-                    tpl.last_tried = utcnow()
-                    if res.status == IA_LINKED:
-                        tpl.links += 1
-                        tpl.dofollow_links += int(bool(res.dofollow))
-                        tpl.status = TPL_WORKS
-                        summary["dofollow"] += int(bool(res.dofollow))
-                        link = add_backlink(session, res.final_url or page, res.href,
-                                            anchor=site.title, project=f"instant:{site.domain}"[:64],
-                                            notes=f"instant template #{tpl_id}")
-                        if link is not None:
-                            link.status = LINK_LIVE
-                            link.http_status = res.http_status
-                            link.is_dofollow = res.dofollow
-                            link.rel = (res.rel or None) and res.rel[:128]
-                            link.anchor_found = res.anchor or None
-                            link.first_seen_live = link.first_seen_live or utcnow()
-                            link.last_checked = utcnow()
-                            link.check_count = (link.check_count or 0) + 1
-                            session.flush()
-                            att.backlink_id = link.id
-                    elif tpl.links == 0 and (tpl.tries >= learn_after or is_permanent(res)):
-                        tpl.status = TPL_NOLINK if res.status == IA_NOLINK else TPL_DEAD
                     session.flush()
                     # commit per result by default: SQLite has one writer, and
                     # results can be minutes apart at the slow tail of a batch,
@@ -581,11 +609,21 @@ def verify(session: Session, max_age_hours: float | None = None, workers: int | 
         return summary
 
     page_of: dict[int, str] = {}
+    browser_tpls = set(session.execute(
+        select(LinkTemplate.id).where(LinkTemplate.needs_browser.is_(True))).scalars())
+    browser_links: set[int] = set()
     for att in session.execute(
         select(InstantAttempt).where(InstantAttempt.status == IA_LINKED,
                                      InstantAttempt.backlink_id.in_([b.id for b in links]))
     ).scalars():
         page_of.setdefault(att.backlink_id, att.final_url or att.page_url)
+        if att.template_id in browser_tpls:
+            browser_links.add(att.backlink_id)
+    # a plain fetch never sees a link drawn by JavaScript: it would call every
+    # browser-lane link missing, so those are left to the browser lane
+    links = [b for b in links if b.id not in browser_links]
+    if not links:
+        return summary
 
     throttle = DomainThrottle(settings.per_domain_delay)
     timeout = httpx.Timeout(settings.instant_timeout, connect=min(8, settings.instant_timeout))

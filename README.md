@@ -433,7 +433,19 @@ blf instant sync                 # download template lists (config/instant_sourc
 blf instant run                  # every enabled site x every live template, once
 blf instant run --site-id 3      # one site only
 blf instant status               # templates by status, verified links per site
+blf instant browser --mark 12,34 # pages that draw their link with JavaScript (headless Chromium)
 ```
+
+Some report pages send an empty shell and draw the link with JavaScript, so a
+plain fetch calls them `nolink`. `blf instant browser` renders the templates
+flagged with `--mark` in headless Chromium (`pip install playwright`; set
+`BROWSER_EXECUTABLE` if you use a Chromium build Playwright did not download)
+and judges the rendered page by the same rules. Plain runs and `instant verify`
+leave those templates to the browser lane.
+
+Hand-picked templates can live in a file in `config/` (`- file: instant_extra.txt`
+in `instant_sources.yaml`). Only pages *about a domain* belong there: never a
+contact form, login/return URL or error page that just echoes a parameter back.
 
 How it stays honest:
 

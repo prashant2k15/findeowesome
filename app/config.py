@@ -76,6 +76,10 @@ class Settings(BaseSettings):
     job_instant_hours: int = 12
     instant_batch_size: int = 600      # templates per site per run
     instant_timeout: int = 12          # seconds per read; connect capped at 8
+    # browser lane: report pages that draw their link with JavaScript
+    browser_executable: str = ""       # a Chromium build; empty = Playwright's own
+    browser_workers: int = 6           # pages rendered at once
+    browser_page_seconds: int = 30     # per page, load + scripts
 
     # outreach
     outreach_enabled: bool = False           # master switch for actually sending

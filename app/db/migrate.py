@@ -23,6 +23,9 @@ ADDED_COLUMNS: dict[str, dict[str, str]] = {
     "target_sites": {
         "directories": "BOOLEAN DEFAULT TRUE NOT NULL",
     },
+    "link_templates": {
+        "needs_browser": "BOOLEAN DEFAULT FALSE NOT NULL",
+    },
 }
 
 

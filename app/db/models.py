@@ -421,6 +421,8 @@ class LinkTemplate(Base):
     tries: Mapped[int] = mapped_column(Integer, default=0)
     links: Mapped[int] = mapped_column(Integer, default=0)
     dofollow_links: Mapped[int] = mapped_column(Integer, default=0)
+    # the page draws its link with JavaScript: only the browser lane can see it
+    needs_browser: Mapped[bool] = mapped_column(Boolean, default=False)
     last_tried: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
