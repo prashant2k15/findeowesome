@@ -22,6 +22,7 @@ import time
 from datetime import timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -124,8 +125,22 @@ _ALT_PLACEHOLDER = re.compile(r"(?<!\{)\{(?:url|host|domain|site)\}(?!\})|\[DOMA
 
 def _source_spec(src) -> tuple[str, str | None]:
     if isinstance(src, dict):
+        if src.get("file"):
+            return "file:" + str(src["file"]), src.get("sample_domain")
         return str(src.get("url", "")), src.get("sample_domain")
     return str(src), None
+
+
+def _read_source(client: httpx.Client, src: str) -> str:
+    """A ``file:`` source is a list kept in the config folder; anything else is fetched."""
+    if src.startswith("file:"):
+        path = Path(src[5:])
+        if not path.is_absolute():
+            path = settings.config_dir / path
+        return path.read_text(encoding="utf-8")
+    r = client.get(src)
+    r.raise_for_status()
+    return r.text
 
 
 def sync_templates(session: Session, sources: list, client: httpx.Client | None = None) -> dict:
@@ -145,9 +160,7 @@ def sync_templates(session: Session, sources: list, client: httpx.Client | None 
         for spec in sources:
             src, sample = _source_spec(spec)
             try:
-                r = own.get(src)
-                r.raise_for_status()
-                items = load_source(r.text, sample)
+                items = load_source(_read_source(own, src), sample)
             except Exception as exc:
                 log.warning("template source failed %s: %s", src, exc)
                 stats["sources_failed"] += 1

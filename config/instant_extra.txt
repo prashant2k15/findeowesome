@@ -1,0 +1,97 @@
+# Hand-picked domain report / whois / site-info pages (read by `blf instant sync`).
+#
+# One template per line. Only tools that publish a page *about a domain* belong
+# here. Never add contact forms, login/return URLs, error pages or any other page
+# that just echoes a parameter back: that is injecting content into someone
+# else's site, not a report page.
+
+# whois / domain info
+http://24whois.ru/?data={{DOMAIN}}&t=whois
+https://analyzeid.com/id/{{DOMAIN}}
+https://centralops.net/co/DomainDossier.aspx?addr={{DOMAIN}}&dom_whois=true&dom_dns=true&net_whois=true
+https://domainbigdata.com/{{DOMAIN}}
+https://ewhois.org/www/{{DOMAIN}}
+https://r01.ru/ip/whois/check-domain.php?domain={{DOMAIN}}
+https://www.dubdomain.com/q.php?domain={{DOMAIN}}
+https://www.dawhois.com/www/{{DOMAIN}}.html
+https://www.domainiq.com/domain?{{DOMAIN}}
+http://www.vla.cn/sitetool/domain_{{DOMAIN}}.html
+https://www.xbeian.com/ga2_{{DOMAIN}}.html
+
+# the same whois engine on many registrar / hosting sites
+https://citydomains.ru/whois?domain={{DOMAIN}}
+https://crucible.domain.ru/whois?domain={{DOMAIN}}
+https://domainauction.ru/whois?domain={{DOMAIN}}
+https://domainmaster.ru/whois?domain={{DOMAIN}}
+https://domainplus.ru/whois?domain={{DOMAIN}}
+https://firefox.ru/whois?domain={{DOMAIN}}
+https://grozniy.domain.ru/whois?domain={{DOMAIN}}
+https://kuma.domain.ru/whois?domain={{DOMAIN}}
+https://mirdomenov.ru/whois?domain={{DOMAIN}}
+https://multireg.ru/whois?domain={{DOMAIN}}
+https://netdata.ru/whois?domain={{DOMAIN}}
+https://ns1.domain.ru/whois?domain={{DOMAIN}}
+https://powerhosting.ru/whois?domain={{DOMAIN}}
+https://privatedomains.ru/whois?domain={{DOMAIN}}
+https://prjsvr.domain.ru/whois?domain={{DOMAIN}}
+https://registr1.ru/whois?domain={{DOMAIN}}
+https://sidename.ru/whois?domain={{DOMAIN}}
+https://smartdomains.ru/whois?domain={{DOMAIN}}
+https://somesite.domain.ru/whois?domain={{DOMAIN}}
+https://sub.domain.ru/whois?domain={{DOMAIN}}
+https://turbohosting.ru/whois?domain={{DOMAIN}}
+https://www.data-plus.ru/whois?domain={{DOMAIN}}
+https://www.domainshosting.ru/whois?domain={{DOMAIN}}
+https://www.easyhosting.ru/whois?domain={{DOMAIN}}
+https://www.gigahosting.ru/whois?domain={{DOMAIN}}
+https://www.hothosting.ru/whois?domain={{DOMAIN}}
+https://www.privatehosting.ru/whois?domain={{DOMAIN}}
+https://www.profhosting.ru/whois?domain={{DOMAIN}}
+https://www.regio.ru/whois?domain={{DOMAIN}}
+https://www.regis.ru/whois?domain={{DOMAIN}}
+https://www.safereg.ru/whois?domain={{DOMAIN}}
+https://www.speedhosting.ru/whois?domain={{DOMAIN}}
+https://domain.ru/page/main/view/id/4?domain={{DOMAIN}}
+https://domainagent.ru/page/main/view/id/4?domain={{DOMAIN}}
+https://hostingpark.ru/page/main/view/id/4?domain={{DOMAIN}}
+https://yu.ru/page/main/view/id/4?domain={{DOMAIN}}
+
+# DNS / tech / security lookups
+https://dnslytics.com/domain/{{DOMAIN}}
+https://dnska.cz/index.php?setLang=cs&domain={{DOMAIN}}&what=A
+https://digger.tools/lookup/{{DOMAIN}}/subdomains
+https://multirbl.valli.org/lookup/{{DOMAIN}}
+https://www.nslookup.io/domains/{{DOMAIN}}/dns-records/
+https://www.abuseipdb.com/check/{{DOMAIN}}
+https://www.ipsorgu.com/site_ip_adresi_sorgulama.php?site=https://{{DOMAIN}}
+https://www.ip2location.com/demo/{{DOMAIN}}
+https://otx.alienvault.com/indicator/domain/{{DOMAIN}}
+https://threatintelligenceplatform.com/report/{{DOMAIN}}
+https://awesometechstack.com/analysis/website/{{DOMAIN}}
+https://hexometer.com/stack-checker/{{DOMAIN}}
+https://webtechsurvey.com/website/{{DOMAIN}}
+https://www.wappalyzer.com/lookup/{{DOMAIN}}
+https://cookiepedia.co.uk/website/{{DOMAIN}}
+
+# site reports / stats / worth
+http://audit.megaindex.ru/audit/query_parameters/{{DOMAIN}}
+http://bc.linkody.com/en/seo-tools/free-backlink-checker/{{DOMAIN}}
+https://codomaza.com/analiz/{{DOMAIN}}
+https://director-web.helponline.ro/site/{{DOMAIN}}
+https://scan.seopass.top/en/www/{{DOMAIN}}
+https://sitedd.com/domain/{{DOMAIN}}
+https://sitedesk.net/fr/www/{{DOMAIN}}
+https://urlsinfo.com/r/{{DOMAIN}}
+https://v.sitesrun.com/en/www/{{DOMAIN}}
+http://visualsitemapper.com/map/{{DOMAIN}}
+https://www.bethanne.net/site/{{DOMAIN}}
+https://www.ceksitus.net/index.php/nl/www/{{DOMAIN}}
+https://www.health-improve.org/sites/{{DOMAIN}}/
+https://www.linkmio.com/site/{{DOMAIN}}
+https://www.vizw.net/domain/{{DOMAIN}}
+https://www.siteslike.com/similar/{{DOMAIN}}
+https://www.zigstat.com/www/{{DOMAIN}}
+https://www.mustat.com/{{DOMAIN}}
+https://www.webutation.net/go/review/{{DOMAIN}}
+https://rank2traffic.com/{{DOMAIN}}
+https://www.freewebsitereport.org/www.{{DOMAIN}}

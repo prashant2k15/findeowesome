@@ -350,6 +350,19 @@ def test_load_source_with_sample_domain_objects():
         "http://stats.example/{{DOMAIN}}", "http://w.example/?d={{DOMAIN}}"]
 
 
+def test_sync_reads_a_list_kept_on_disk(session, tmp_path):
+    (tmp_path / "extra.txt").write_text(
+        "# hand-picked\nhttps://whois.example/?domain={{DOMAIN}}\nhttps://stats.example/www/{{DOMAIN}}\n",
+        encoding="utf-8")
+    out = runner.sync_templates(session, [{"file": str(tmp_path / "extra.txt")}],
+                                client=httpx.Client())
+    assert out["added"] == 2 and out["sources_failed"] == 0
+    rows = session.execute(select(LinkTemplate.template, LinkTemplate.source)).all()
+    assert {r[0] for r in rows} == {"https://whois.example/?domain={{DOMAIN}}",
+                                    "https://stats.example/www/{{DOMAIN}}"}
+    assert {r[1] for r in rows} == {"file:" + str(tmp_path / "extra.txt")}
+
+
 # --- slow lane (2026-12-22: ~25k pairs sat in retry_later behind busy hosts) --
 @respx.mock
 def test_slow_lane_pauses_a_refusing_host_and_tries_it_again(session):

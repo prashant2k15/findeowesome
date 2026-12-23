@@ -26,3 +26,5 @@ sources:
     sample_domain: jetsettoken.com
   - url: https://raw.githubusercontent.com/saa1/sa/gh-pages/seo/udata2.js
     sample_domain: blog.kk-a.com
+  # hand-picked report / whois pages, kept in this folder
+  - file: instant_extra.txt
