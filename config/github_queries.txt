@@ -1,0 +1,43 @@
+# Extra GitHub repository searches for `blf discover`, one per line.
+# They are added to the built-in queries; every one is searched twice, by
+# stars and by most recently updated. Repos already registered are skipped,
+# so a new line only costs a few API calls once it has been run.
+
+# web / business directories
+web directories list
+web directory list
+free web directories
+directory submission sites
+directory submission list
+business directory list
+business listing sites
+free business listing sites
+local citation sites
+citation sites list
+article directory list
+article submission sites
+free classified directories
+search engine submission list
+website submission sites
+add url sites
+dofollow directory list
+high da directory list
+seo directory list
+niche directories
+health directories submit
+
+# .edu / .org / .gov
+edu backlinks
+edu backlink sites
+edu gov backlinks
+edu sites list
+org backlinks
+high authority backlinks list
+dofollow backlinks list
+backlinks list 2025
+backlinks list 2026
+seo backlinks list
+free backlinks list
+backlink sources
+off page seo sites list
+off page seo submission sites

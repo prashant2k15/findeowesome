@@ -23,13 +23,16 @@ New-Item -ItemType Directory -Force $logDir | Out-Null
 $log = Join-Path $logDir ("daily-{0}.log" -f (Get-Date -Format 'yyyy-MM-dd'))
 
 # Keep the machine awake while the cycle runs: a laptop that idles into sleep
-# freezes every step mid-run (2026-12-23: a whole night lost). This only stops
-# idle sleep for as long as this script runs; closing the lid still sleeps.
+# freezes every step mid-run (2026-12-23: a whole night lost). On a Modern
+# Standby laptop the display turning off is itself what drops it into standby
+# and cuts the network, so the display has to stay on too (2026-12-24: the
+# browser lane lost every host when the screen timed out). This lasts only as
+# long as this script runs; closing the lid still sleeps.
 try {
     Add-Type -Namespace Blf -Name Power -ErrorAction Stop -MemberDefinition `
         '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);'
 } catch { }
-try { [void][Blf.Power]::SetThreadExecutionState([uint32]'0x80000001') } catch { }  # CONTINUOUS | SYSTEM_REQUIRED
+try { [void][Blf.Power]::SetThreadExecutionState([uint32]'0x80000003') } catch { }  # CONTINUOUS | SYSTEM_REQUIRED | DISPLAY_REQUIRED
 
 # A manual run (or yesterday's cycle) of the same command still going: two
 # writers on the same pairs would clash, so that step is skipped today while

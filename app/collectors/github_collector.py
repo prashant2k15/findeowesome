@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
+from pathlib import Path
 from urllib.parse import quote
 
 import httpx
@@ -34,6 +35,10 @@ SEARCH_QUERIES = [
     "seo backlink resources",
     "awesome directories submit",
 ]
+QUERIES_FILE = "github_queries.txt"
+# both orders: the most-starred lists never change, the recently updated ones do
+SEARCH_SORTS = ("stars", "updated")
+SEARCH_PAUSE = 2.2  # GitHub allows 30 searches a minute with a token
 README_CANDIDATES = ("README.md", "readme.md", "README.MD", "Readme.md")
 LIST_EXTENSIONS = {".md", ".txt", ".csv", ".json", ".yaml", ".yml"}
 LIST_NAME_HINTS = (
@@ -140,41 +145,69 @@ def _register_seed(session, url: str, label: str) -> bool:
     return True
 
 
-def discover_lists(session, per_query: int = 10) -> int:
+def search_queries(path: Path | None = None) -> list[str]:
+    """The built-in queries plus any kept in config/github_queries.txt."""
+    path = path or settings.config_dir / QUERIES_FILE
+    queries = list(SEARCH_QUERIES)
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and line not in queries:
+                queries.append(line)
+    return queries
+
+
+def _known_repos(session) -> set[str]:
+    """Repos already registered as seeds: their files are known, skip them."""
+    known = set()
+    for (label,) in session.execute(select(SeedSource.label).where(SeedSource.label.like("github:%"))):
+        parts = (label or "").split(":", 2)
+        if len(parts) == 3:
+            known.add(parts[1])
+    return known
+
+
+def discover_lists(session, per_query: int = 10, queries: list[str] | None = None) -> int:
     """Search GitHub and register likely README/list data files as seeds."""
     registered = 0
-    inspected_repos: set[str] = set()
+    inspected_repos: set[str] = _known_repos(session)
     with _client() as client:
-        for q in SEARCH_QUERIES:
-            try:
-                r = client.get(
-                    f"{API}/search/repositories",
-                    params={"q": q, "sort": "stars", "order": "desc", "per_page": per_query},
-                )
-                if r.status_code == 403:
-                    log.warning("github search rate-limited; stopping this run")
-                    break
-                r.raise_for_status()
-                items = r.json().get("items", [])
-            except Exception as exc:
-                log.warning("github search failed for %r: %s", q, exc)
-                continue
-
-            for repo in items:
-                full = repo.get("full_name")
-                branch = repo.get("default_branch") or "main"
-                if not full or full in inspected_repos:
+        for q in queries or search_queries():
+            for sort in SEARCH_SORTS:
+                try:
+                    r = client.get(
+                        f"{API}/search/repositories",
+                        params={"q": q, "sort": sort, "order": "desc", "per_page": per_query},
+                    )
+                    if r.status_code in (403, 429):
+                        log.warning("github search rate-limited; stopping this run")
+                        session.flush()
+                        log.info("discover_lists registered %s new GitHub list files", registered)
+                        return registered
+                    r.raise_for_status()
+                    items = r.json().get("items", [])
+                except Exception as exc:
+                    log.warning("github search failed for %r: %s", q, exc)
                     continue
-                inspected_repos.add(full)
-                paths = _candidate_files(client, full, branch)     # network first...
-                for path in paths:
-                    raw = _raw_url(full, branch, path)
-                    if _register_seed(session, raw, f"github:{full}:{path}"):
-                        registered += 1
-                # ...then a short write: SQLite has one writer, and other jobs
-                # (instant runs, submissions) must not wait on GitHub calls
-                session.commit()
-            time.sleep(1)
+
+                fresh = 0
+                for repo in items:
+                    full = repo.get("full_name")
+                    branch = repo.get("default_branch") or "main"
+                    if not full or full in inspected_repos:
+                        continue
+                    inspected_repos.add(full)
+                    fresh += 1
+                    paths = _candidate_files(client, full, branch)     # network first...
+                    for path in paths:
+                        raw = _raw_url(full, branch, path)
+                        if _register_seed(session, raw, f"github:{full}:{path}"):
+                            registered += 1
+                    # ...then a short write: SQLite has one writer, and other jobs
+                    # (instant runs, submissions) must not wait on GitHub calls
+                    session.commit()
+                log.info("github search %r (%s): %s repos, %s new", q, sort, len(items), fresh)
+                time.sleep(SEARCH_PAUSE)
     session.flush()
     log.info("discover_lists registered %s new GitHub list files", registered)
     return registered

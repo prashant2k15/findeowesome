@@ -50,7 +50,7 @@ from app.processors.url_cleaner import root_domain
 log = logging.getLogger(__name__)
 
 # url -> (http status, final url, rendered html); raises when the page fails
-Render = Callable[[str], Awaitable[tuple[int | None, str, str]]]
+Render = Callable[[str, str], Awaitable[tuple[int | None, str, str]]]
 
 
 def mark(session: Session, template_ids: list[int]) -> int:
@@ -81,6 +81,12 @@ def _error(exc: Exception) -> PageResult:
     if "Timeout" in msg:
         return PageResult(IA_ERROR, detail="ReadTimeout: " + msg)
     return PageResult(IA_ERROR, detail=msg)
+
+
+def _link_selector(domain: str) -> str:
+    """CSS for a link that points at the site itself, not a share/lookup link carrying it."""
+    d = domain.replace('"', "")
+    return ", ".join(f'a[href^="{scheme}://{w}{d}"]' for scheme in ("http", "https") for w in ("", "www."))
 
 
 def run(
@@ -131,12 +137,16 @@ def run(
             await ctx.route("**/*", skip_heavy)
             timeout_ms = settings.browser_page_seconds * 1000
 
-            async def chromium(url: str) -> tuple[int | None, str, str]:
+            async def chromium(url: str, domain: str = "") -> tuple[int | None, str, str]:
                 page = await ctx.new_page()
                 try:
                     resp = await page.goto(url, timeout=timeout_ms, wait_until="domcontentloaded")
-                    try:  # let the scripts draw the report
-                        await page.wait_for_load_state("networkidle", timeout=10_000)
+                    try:  # done the moment the report draws the link, else let its scripts settle
+                        if domain:
+                            await page.wait_for_selector(_link_selector(domain), state="attached",
+                                                         timeout=10_000)
+                        else:
+                            await page.wait_for_load_state("networkidle", timeout=10_000)
                     except Exception:
                         pass
                     return (resp.status if resp else None), page.url, await page.content()
@@ -187,7 +197,7 @@ async def _lane(session, tpls, sites, summary, render: Render, workers, stop_at,
                     async with sem:
                         began = time.monotonic()
                         try:
-                            code, final, html = await render(page)
+                            code, final, html = await render(page, domain)
                             res = judge_page(code, final, html, domain)
                         except Exception as exc:  # one page never stops the lane
                             res = _error(exc)

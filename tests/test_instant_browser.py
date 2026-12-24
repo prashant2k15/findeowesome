@@ -65,7 +65,7 @@ def test_mark_hands_a_nolink_template_to_the_browser_lane_and_it_links(session):
 
     seen = []
 
-    async def render(url):
+    async def render(url, domain=None):
         seen.append(url)
         domain = url.split("url=")[1]
         return 200, url, _js_page(domain)
@@ -92,7 +92,7 @@ def test_plain_lane_and_verify_leave_browser_templates_alone(session):
     browser.mark(session, [tpl.id])
     session.commit()
 
-    async def render(url):
+    async def render(url, domain=None):
         return 200, url, _js_page("site0.com")
 
     assert browser.run(session, delay=0, render=render)["linked"] == 1
@@ -118,7 +118,7 @@ def test_an_untested_browser_template_that_never_links_is_retired(session):
 
     calls = []
 
-    async def render(url):
+    async def render(url, domain=None):
         calls.append(url)
         return 200, url, "<p>rendered, but no link</p>"
 
@@ -137,7 +137,7 @@ def test_a_failing_host_is_left_for_a_later_run(session):
     respx.get(url__regex=r".*/robots\.txt").mock(return_value=httpx.Response(404))
     calls = []
 
-    async def render(url):
+    async def render(url, domain=None):
         calls.append(url)
         raise TimeoutError("Timeout 30000ms exceeded")
 
@@ -145,3 +145,9 @@ def test_a_failing_host_is_left_for_a_later_run(session):
     assert len(calls) == runner.HOST_SLOW_AFTER     # then the host waits for the next run
     assert out["retry_later"] == 6 and out["attempted"] == 0
     assert tpl.status == TPL_WORKS
+
+
+def test_link_selector_only_matches_links_to_the_site():
+    sel = browser._link_selector("example.com")
+    assert 'a[href^="https://example.com"]' in sel and 'a[href^="http://www.example.com"]' in sel
+    assert sel.count("a[href^=") == 4
