@@ -185,11 +185,14 @@ async def _lane(session, tpls, sites, summary, render: Render, workers, stop_at,
                     res = PageResult(IA_ROBOTS, detail="robots.txt disallows")
                 else:
                     async with sem:
+                        began = time.monotonic()
                         try:
                             code, final, html = await render(page)
                             res = judge_page(code, final, html, domain)
                         except Exception as exc:  # one page never stops the lane
                             res = _error(exc)
+                    log.info("browser lane: %s %s (%.0fs)%s", res.status, page, time.monotonic() - began,
+                             f" - {res.detail}" if res.status == IA_ERROR else "")
                     failing[host] = failing.get(host, 0) + 1 if res.status == IA_ERROR else 0
                 if record_result(session, summary, tpl, site, page, res, learn_after):
                     tried.add((tpl.id, site.id))

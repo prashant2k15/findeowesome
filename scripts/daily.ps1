@@ -22,6 +22,15 @@ $logDir = Join-Path $root 'data\logs'
 New-Item -ItemType Directory -Force $logDir | Out-Null
 $log = Join-Path $logDir ("daily-{0}.log" -f (Get-Date -Format 'yyyy-MM-dd'))
 
+# Keep the machine awake while the cycle runs: a laptop that idles into sleep
+# freezes every step mid-run (2026-12-23: a whole night lost). This only stops
+# idle sleep for as long as this script runs; closing the lid still sleeps.
+try {
+    Add-Type -Namespace Blf -Name Power -ErrorAction Stop -MemberDefinition `
+        '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);'
+} catch { }
+try { [void][Blf.Power]::SetThreadExecutionState([uint32]'0x80000001') } catch { }  # CONTINUOUS | SYSTEM_REQUIRED
+
 # A manual run (or yesterday's cycle) of the same command still going: two
 # writers on the same pairs would clash, so that step is skipped today while
 # the rest of the cycle still runs.
